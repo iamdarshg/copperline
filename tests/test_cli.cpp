@@ -862,11 +862,13 @@ CT_TEST(cli_clean_pad_entries_strategy_gate) {
 // board, running exactly the requested passes with verify+revert, and a
 // JSON report with before/after hashes.
 CT_TEST(cli_gloss_runs_requested_passes) {
-    const std::string routed = win_path(std::string(FIXTURE_DIR) + "/_gloss_routed.json");
+    // Fixed already-routed input, not a fresh route of a fixture. The pass has
+    // to be provable independently of routing order: an L-shaped pair of
+    // segments with a single degree-2 corner and nothing else on the board is a
+    // guaranteed straighten win, whereas a topology the router happens to
+    // produce may legitimately have every candidate reverted as harmful.
     const std::string report = win_path(std::string(FIXTURE_DIR) + "/_gloss_report.json");
-    CliResult route = run_cli_full("route " + fixture("multi_terminal_tree.json") +
-                                   " --json --no-board-echo --seed 42 --output " + q(routed));
-    CT_CHECK(route.rc == 0);
+    const std::string routed = win_path(std::string(FIXTURE_DIR) + "/gloss_routed.json");
     CliResult g = run_cli_full("gloss " + q(routed) + " --straighten --json --report " + q(report));
     CT_CHECK(g.rc == 0);
     JsonValue v = must_parse(g.out);
@@ -882,7 +884,7 @@ CT_TEST(cli_gloss_runs_requested_passes) {
              opt.get_number("length_before_mm", 0.0) + 1e-9);
     CT_CHECK(v.get_string("board_hash_before") != v.get_string("board_hash_after"));
     CT_CHECK(v.find("verification") && v.find("verification")->get_bool("ok", false));
-    std::remove(routed.c_str());
+    // The input fixture is a committed file, so only the report is removed.
     std::remove(report.c_str());
 }
 
