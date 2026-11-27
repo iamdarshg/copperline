@@ -492,6 +492,9 @@ std::vector<std::vector<int>> schedule_batches(const std::vector<ConnectionTask>
     std::vector<int> order(tasks.size());
     for (std::size_t i = 0; i < tasks.size(); ++i) order[i] = static_cast<int>(i);
     std::sort(order.begin(), order.end(), [&](int a, int b) {
+        // Distance-first (mirrors sort_tasks_deterministic): shortest span
+        // first, then longer, with difficulty and (net, a, b) as tie-breaks.
+        if (tasks[a].span_mm != tasks[b].span_mm) return tasks[a].span_mm < tasks[b].span_mm;
         if (tasks[a].difficulty != tasks[b].difficulty)
             return tasks[a].difficulty > tasks[b].difficulty;
         if (tasks[a].net != tasks[b].net) return tasks[a].net < tasks[b].net;
@@ -1653,10 +1656,14 @@ ArbiterResult arbitrate(const std::vector<CandidateRoute>& candidates, const Boa
     // Deterministic selection order: difficulty desc, then (net, a, b).
     // Completion order of workers can never change this.
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        if (candidates[a].difficulty != candidates[b].difficulty)
-            return candidates[a].difficulty > candidates[b].difficulty;
+        // Distance-first, then difficulty desc, then (net, a, b). Candidates
+        // for a short local connection are committed before long ones, which
+        // keeps long hauls from claiming corridors a nearby task needs.
         const auto& ta = candidates[a].task;
         const auto& tb = candidates[b].task;
+        if (ta.span_mm != tb.span_mm) return ta.span_mm < tb.span_mm;
+        if (candidates[a].difficulty != candidates[b].difficulty)
+            return candidates[a].difficulty > candidates[b].difficulty;
         if (ta.net != tb.net) return ta.net < tb.net;
         if (ta.a != tb.a) return ta.a < tb.a;
         return ta.b < tb.b;

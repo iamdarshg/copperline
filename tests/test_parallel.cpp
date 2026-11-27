@@ -197,6 +197,82 @@ CT_TEST(density_aware_scheduler_prioritization) {
     CT_CHECK(batches[0][0] == 0);  // dense task scheduled first
 }
 
+// Distance-first scheduling: among tasks that are otherwise equal on the
+// higher-priority tiers (starvation, centre depth), the shortest endpoint span
+// must be scheduled first, and progressively longer ones after it. This is the
+// contract that makes the router attack local detail before long-haul nets.
+CT_TEST(shortest_span_schedules_first) {
+    Board b = base_2layer();
+    // Three nets at the SAME endpoint density and SAME width/clearance, so only
+    // distance can decide the order: spans 2mm, 8mm and 15mm.
+    const double spans[3] = {2.0, 8.0, 15.0};
+    for (int i = 0; i < 3; ++i) {
+        NetInfo n = make_net(i, "S" + std::to_string(i));
+        n.has_current = true;
+        n.current_a = 0.1;
+        b.nets.push_back(n);
+        add_terminal(b, i, 2.0, 2.0 + i * 6.0);
+        add_terminal(b, i, 2.0 + spans[i], 2.0 + i * 6.0);
+    }
+    RuleResolver r = RuleResolver::defaults_for(b);
+    ElectricalContext ctx;
+    DensityEstimator de;
+    DensityResult dens = de.analyze(b);
+
+    std::vector<ConnectionTask> tasks;
+    for (NetId n = 0; n < 3; ++n) {
+        RouteTree tree = build_route_tree(b, n);
+        for (auto& t : tree.tasks) tasks.push_back(t);
+    }
+    // Populate the distance key exactly as the engine does.
+    for (auto& t : tasks) {
+        DifficultyVector dv = compute_difficulty(b, r, t, ctx, dens.terminal_density, {}, 0);
+        t.difficulty = dv.total;
+        t.span_mm = dv.span_mm;
+    }
+    sort_tasks_deterministic(tasks);
+
+    CT_CHECK(tasks.size() == 3);
+    // Shortest first, then increasing.
+    CT_CHECK(tasks[0].span_mm < tasks[1].span_mm);
+    CT_CHECK(tasks[1].span_mm < tasks[2].span_mm);
+    CT_CHECK_NEAR(tasks[0].span_mm, 2.0, 1e-6);
+    CT_CHECK_NEAR(tasks[2].span_mm, 15.0, 1e-6);
+
+    // The batch scheduler must preserve the same distance-first order. Note
+    // ConnectionTask::index is a per-RouteTree position, not a global ordinal,
+    // so assert on the span of the scheduled task instead of on index.
+    auto batches = schedule_batches(tasks);
+    CT_CHECK(batches.size() == 1);
+    CT_CHECK(batches[0].size() == 3);
+    CT_CHECK_NEAR(tasks[batches[0][0]].span_mm, 2.0, 1e-6);
+    CT_CHECK_NEAR(tasks[batches[0][1]].span_mm, 8.0, 1e-6);
+    CT_CHECK_NEAR(tasks[batches[0][2]].span_mm, 15.0, 1e-6);
+}
+
+// A short task must win even when a long task carries a much larger
+// difficulty from non-distance burdens (here: none) — i.e. distance is a
+// primary key, not one weighted term among many that a wide trace can swamp.
+CT_TEST(short_span_beats_long_span_regardless_of_difficulty_magnitude) {
+    std::vector<ConnectionTask> tasks(2);
+    tasks[0].net = 0;
+    tasks[0].a = 0;
+    tasks[0].b = 1;
+    tasks[0].index = 0;
+    tasks[0].difficulty = 99.0;  // heavily penalised long task
+    tasks[0].span_mm = 40.0;
+    tasks[1].net = 1;
+    tasks[1].a = 2;
+    tasks[1].b = 3;
+    tasks[1].index = 1;
+    tasks[1].difficulty = 0.5;  // easy short task
+    tasks[1].span_mm = 1.5;
+    sort_tasks_deterministic(tasks);
+    CT_CHECK(tasks[0].span_mm == 1.5);  // short one first despite lower difficulty
+    auto batches = schedule_batches(tasks);
+    CT_CHECK(tasks[batches[0][0]].span_mm == 1.5);
+}
+
 CT_TEST(current_aware_difficulty_and_corridor) {
     Board b = base_2layer();
     NetInfo pwr = make_net(0, "PWR");

@@ -198,6 +198,10 @@ AnalysisResult analyze_board(const Board& board, const RuleResolver& resolver,
         for (auto& t : tasks) {
             t.difficulty = task_difficulty(board, resolver, t, ctx,
                                            density.terminal_density);
+            // Mirror the engine's distance-first key so `analyze` reports the
+            // same scheduling order the router will actually use.
+            const Terminal* ta = board.find_terminal(t.a);
+            if (ta) t.span_mm = nm_to_mm(manhattan(ta->pos, task_dst_point(board, t)));
         }
     }
     sort_tasks_deterministic(tasks);

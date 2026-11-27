@@ -21,7 +21,10 @@ using namespace copperline::test;
 
 namespace {
 
-// Single-layer U-enclosure (mirrors test_recovery trap_board).
+// Single-layer U-enclosure (mirrors test_recovery trap_board). SEAL's two
+// terminals sit 1.6mm apart so distance-first ordering routes SEAL before the
+// 10mm TRAPPED net and the dead end is reproducible; mirrors
+// fixtures/forced_ripup.json.
 Board trap_board() {
     Board b;
     b.source_format = "test";
@@ -36,8 +39,8 @@ Board trap_board() {
     trapped.current_a = 0.1;
     b.nets.push_back(seal);
     b.nets.push_back(trapped);
-    add_terminal(b, 0, 2.0, 9.0);
-    add_terminal(b, 0, 18.0, 9.0);
+    add_terminal(b, 0, 9.2, 9.0);
+    add_terminal(b, 0, 10.8, 9.0);
     add_terminal(b, 1, 10.0, 5.0);
     add_terminal(b, 1, 10.0, 15.0);
     auto wall = [&](double x1, double y1, double x2, double y2, const char* reason) {

@@ -29,9 +29,14 @@ using namespace copperline::test;
 
 namespace {
 
-// Single-layer U-enclosure: SEAL (2,9)-(18,9) straight seals the slot mouth
-// y=9; TRAPPED (10,5)-(10,15) lives inside the U (walls to y=8.6 leave SEAL
-// legal but plug every sideways bypass). Mirrors fixtures/forced_ripup.json.
+// Single-layer U-enclosure: SEAL seals the slot mouth y=9; TRAPPED lives
+// inside the U (walls to y=8.6 leave SEAL legal but plug every sideways
+// bypass). SEAL's terminals are just 1.6mm apart so, under distance-first
+// ordering, SEAL (1.6mm span) is routed BEFORE TRAPPED (10mm span) no matter
+// which net id wins — that is what creates the dead end this fixture is for.
+// Previously SEAL spanned 16mm and was therefore routed last, and
+// distance-first ordering made the board close with no recovery at all.
+// Mirrors fixtures/forced_ripup.json.
 Board trap_board() {
     Board b;
     b.source_format = "test";
@@ -46,8 +51,8 @@ Board trap_board() {
     trapped.current_a = 0.1;
     b.nets.push_back(seal);
     b.nets.push_back(trapped);
-    add_terminal(b, 0, 2.0, 9.0);
-    add_terminal(b, 0, 18.0, 9.0);
+    add_terminal(b, 0, 9.2, 9.0);
+    add_terminal(b, 0, 10.8, 9.0);
     add_terminal(b, 1, 10.0, 5.0);
     add_terminal(b, 1, 10.0, 15.0);
     auto wall = [&](double x1, double y1, double x2, double y2, const char* reason) {

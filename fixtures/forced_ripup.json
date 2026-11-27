@@ -13,8 +13,8 @@
     {
       "id": 0, "name": "SEAL", "current_a": 0.1, "voltage_v": 3.3,
       "terminals": [
-        {"id": 0, "x_mm": 2, "y_mm": 9, "layer": 0},
-        {"id": 1, "x_mm": 18, "y_mm": 9, "layer": 0}
+        {"id": 0, "x_mm": 9.2, "y_mm": 9, "layer": 0},
+        {"id": 1, "x_mm": 10.8, "y_mm": 9, "layer": 0}
       ]
     },
     {
@@ -31,3 +31,4 @@
     {"x1_mm": 8, "y1_mm": 3, "x2_mm": 12, "y2_mm": 4, "reason": "u_bottom"}
   ]
 }
+

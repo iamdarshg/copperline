@@ -732,6 +732,13 @@ double task_difficulty(const Board& board, const RuleResolver& resolver,
 
 void sort_tasks_deterministic(std::vector<ConnectionTask>& tasks) {
     std::sort(tasks.begin(), tasks.end(), [](const ConnectionTask& a, const ConnectionTask& b) {
+        // Distance-first: the shortest endpoint span is scheduled before
+        // longer hauls, and progressively longer ones after it. Span is a
+        // PRIMARY key (not one weighted term inside `difficulty`), so a wide
+        // or high-clearance long net can no longer jump ahead of a short
+        // local connection. Ties fall through to difficulty, then the fully
+        // deterministic (net, a, b, ...) key chain below.
+        if (a.span_mm != b.span_mm) return a.span_mm < b.span_mm;
         if (a.difficulty != b.difficulty) return a.difficulty > b.difficulty;
         if (a.net != b.net) return a.net < b.net;
         if (a.a != b.a) return a.a < b.a;

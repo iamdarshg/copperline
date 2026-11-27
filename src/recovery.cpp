@@ -734,6 +734,11 @@ BranchResult reroute_branch(const Board& base_template, const std::vector<TraceS
     std::sort(order.begin(), order.end(), [&](int a, int b) {
         bool fa = (a == failed_ti), fb = (b == failed_ti);
         if (fa != fb) return fa > fb;
+        // Distance-first, matching the engine's epoch order: after the failed
+        // task, take the shortest span first so a recovery branch rebuilds
+        // local detail before committing to a long haul.
+        if (tasks[a].span_mm != tasks[b].span_mm)
+            return tasks[a].span_mm < tasks[b].span_mm;
         if (tasks[a].difficulty != tasks[b].difficulty)
             return tasks[a].difficulty > tasks[b].difficulty;
         if (tasks[a].net != tasks[b].net) return tasks[a].net < tasks[b].net;

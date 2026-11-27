@@ -63,6 +63,13 @@ struct ConnectionTask {
     NetId pair_other_net = -1;  // N net id
     TermId pair_a_other = -1;   // N source terminal
     TermId pair_b_other = -1;   // N destination terminal
+    // Distance-first scheduling key: endpoint Manhattan span in mm to the
+    // actual routing target (copper/plane contact when present, else the
+    // representative terminal). Refreshed together with `difficulty` each
+    // epoch because copper contacts move as nets commit. Kept as a separate
+    // field — rather than folded into `difficulty` — so "shortest first" is
+    // directly observable and testable instead of implied by a weighted sum.
+    double span_mm = 0;
 };
 
 struct RouteTree {

@@ -797,6 +797,9 @@ RouteReport RouterEngine::run() {
                                                      density.terminal_density, depth_of,
                                                      fail_count[i]);
             tasks[i].difficulty = dv.total;
+            // Distance-first scheduling key. Refreshed with difficulty because
+            // the routing target (copper/plane contact) moves as nets commit.
+            tasks[i].span_mm = dv.span_mm;
         }
     };
     std::vector<int> all_idx(tasks.size());
@@ -931,6 +934,7 @@ RouteReport RouterEngine::run() {
             DifficultyVector dv = compute_difficulty(board_, resolver_, tasks.back(), ctx,
                                                      density.terminal_density, depth_of, 0);
             tasks.back().difficulty = dv.total;
+            tasks.back().span_mm = dv.span_mm;
             // S1: corridor push per commit rebuilds only affected nets (this
             // loop); the cache above dedups identical regenerated tasks. S8:
             // no per-net global aggregate here — tasks_total is refreshed
@@ -1169,6 +1173,12 @@ RouteReport RouterEngine::run() {
                 int da = task_max_depth(tasks[a]);
                 int db = task_max_depth(tasks[b]);
                 if (da != db) return da > db;
+                // Distance-first: within the starvation and centre-out tiers,
+                // attack the shortest endpoint span first and work outward to
+                // the longer hauls. Difficulty still breaks distance ties, so
+                // a wide/dense short net outranks a narrow short one.
+                if (tasks[a].span_mm != tasks[b].span_mm)
+                    return tasks[a].span_mm < tasks[b].span_mm;
                 if (tasks[a].difficulty != tasks[b].difficulty)
                     return tasks[a].difficulty > tasks[b].difficulty;
                 if (tasks[a].net != tasks[b].net) return tasks[a].net < tasks[b].net;

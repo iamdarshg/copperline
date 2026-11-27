@@ -1,0 +1,36 @@
+{
+  "schema": "copperline/corpus/1",
+  "note": "Hard-but-routable boards. Every entry must be technically routable: a human with unlimited time can close it, but the search space is enormous. `group` selects the acceptance tier.",
+  "boards": [
+    {
+      "id": "drone-arm-esc",
+      "group": "real",
+      "path": "D:/CodeProjects/drone-arm/hardware/esc/rev_b/esc_rev_b.kicad_pcb",
+      "note": "New drone-arm architecture. 4-layer, ~3451 terminals, power-dense with fine-pitch gate drivers."
+    },
+    {
+      "id": "drone-arm-main",
+      "group": "real",
+      "path": "D:/CodeProjects/drone-arm/hardware/main/rev_b/main_rev_b.kicad_pcb",
+      "note": "New drone-arm architecture FC carrier. Mixed-signal, dense MCU fanout."
+    },
+    {
+      "id": "dev-board",
+      "group": "real",
+      "path": "C:/Users/Darsh Gupta/engineering-portfolio-audit/repos/dev-board/dev-real-production.kicad_pcb",
+      "note": "User's dev board (production revision). Dense SoC fanout + DDR-class routing."
+    },
+    {
+      "id": "sdr-v2",
+      "group": "real",
+      "path": "D:/CodeProjects/Code-SDR/hardware/v2/Code-SDR-V2.kicad_pcb",
+      "note": "User's SDR. RF + high-speed, arbitrary-angle copper already present."
+    },
+    {
+      "id": "small-board",
+      "group": "real",
+      "path": "D:/CodeProjects/small-board/kicad/small-board/small-board.kicad_pcb",
+      "note": "Densest hand-routed board in the tree; good manufacturability regression."
+    }
+  ]
+}
