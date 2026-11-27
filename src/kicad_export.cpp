@@ -30,6 +30,18 @@ std::string esc(const std::string& s) {
     return out;
 }
 
+// KiCad 9 requires UUIDs for board items; the old synthetic `(tstamp cl-N)`
+// identifiers were accepted by Copperline's own importer but make kicad-cli
+// refuse the exported board. Use a deterministic, valid RFC-4122-shaped UUID
+// namespace plus the export-local monotonically increasing item id. IDs are
+// unique within the exported board and stable for identical board ordering.
+std::string item_uuid(std::size_t id) {
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "00000000-0000-4000-8000-%012llx",
+                  static_cast<unsigned long long>(id));
+    return buf;
+}
+
 std::string sanitize_class(const std::string& s) {
     std::string out;
     for (char c : s) {
@@ -93,7 +105,9 @@ std::string board_to_kicad_pcb(const Board& board) {
        << ") (trace_width " << mm_str(board.defaults.trace_width_nm) << ") (via_dia "
        << mm_str(board.defaults.via_outer_nm) << ") (via_drill "
        << mm_str(board.defaults.via_hole_nm) << ")";
-    for (const NetInfo* n : nets) os << " \"" << esc(n->name) << "\"";
+    // Do not append bare net-name atoms here. KiCad 9 rejects them in the
+    // Default net_class (legacy parser tolerated them, but they are not valid
+    // class members in this syntax); the Default class is global by definition.
     os << ")\n";
     for (const NetInfo* n : nets) {
         if (!n->has_min_width && !n->has_min_clearance) continue;
@@ -163,8 +177,8 @@ std::string board_to_kicad_pcb(const Board& board) {
         const Point org = merged.empty() ? Point{0, 0} : merged.front().pos;
         std::string fplayer = "F.Cu";
         if (!merged.empty()) fplayer = layer_of(merged.front().layers.front());
-        os << "  (footprint \"Copperline:PAD\" (layer \"" << esc(fplayer) << "\") (tstamp cl-"
-           << (tstamp++) << ") (at " << mm_str(org.x) << " " << mm_str(org.y) << ")\n";
+        os << "  (footprint \"Copperline:PAD\" (layer \"" << esc(fplayer) << "\") (uuid \""
+           << item_uuid(tstamp++) << "\") (at " << mm_str(org.x) << " " << mm_str(org.y) << ")\n";
         os << "    (fp_text reference \"" << esc(ref) << "\" (at 0 -1.5) (layer \"F.SilkS\"))\n";
         os << "    (fp_text value \"copperline\" (at 0 1.5) (layer \"F.Fab\"))\n";
         for (const auto& m : merged) {
@@ -182,8 +196,8 @@ std::string board_to_kicad_pcb(const Board& board) {
                 os << "    (pad \"" << esc(m.pin) << "\" thru_hole rect (at " << xb << " " << yb
                    << ") (size " << mm_str(m.w) << " " << mm_str(m.h) << ") (layers";
                 for (LayerId l : m.layers) os << " \"" << esc(layer_of(l)) << "\"";
-                os << ") (net " << nnum << " \"" << esc(nname) << "\") (tstamp cl-"
-                   << (tstamp++) << "))\n";
+                os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
+                   << item_uuid(tstamp++) << "\"))\n";
             } else {
                 std::string ln = layer_of(m.layers.front());
                 os << "    (pad \"" << esc(m.pin) << "\" smd rect (at " << xb << " " << yb
@@ -191,8 +205,8 @@ std::string board_to_kicad_pcb(const Board& board) {
                    << "\"";
                 if (ln == "F.Cu") os << " \"F.Paste\" \"F.Mask\"";
                 if (ln == "B.Cu") os << " \"B.Paste\" \"B.Mask\"";
-                os << ") (net " << nnum << " \"" << esc(nname) << "\") (tstamp cl-"
-                   << (tstamp++) << "))\n";
+                os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
+                   << item_uuid(tstamp++) << "\"))\n";
             }
         }
         os << "  )\n";
@@ -205,8 +219,8 @@ std::string board_to_kicad_pcb(const Board& board) {
 
     // ---- outline ----
     os << "  (gr_rect (start 0 0) (end " << mm_str(board.width_nm) << " "
-       << mm_str(board.height_nm) << ") (layer \"Edge.Cuts\") (width 0.05) (fill none) (tstamp cl-"
-       << (tstamp++) << "))\n";
+       << mm_str(board.height_nm) << ") (layer \"Edge.Cuts\") (width 0.05) (fill none) (uuid \""
+       << item_uuid(tstamp++) << "\"))\n";
 
     // ---- committed copper: deterministic net/id order ----
     std::vector<const TraceSeg*> segs;
@@ -223,8 +237,8 @@ std::string board_to_kicad_pcb(const Board& board) {
         int nnum = nit == net_num.end() ? 0 : nit->second;
         os << "  (segment (start " << mm_str(s->a.x) << " " << mm_str(s->a.y) << ") (end "
            << mm_str(s->b.x) << " " << mm_str(s->b.y) << ") (width " << mm_str(s->width_nm)
-           << ") (layer \"" << esc(layer_of(s->layer)) << "\") (net " << nnum << ") (tstamp cl-"
-           << (tstamp++) << "))\n";
+           << ") (layer \"" << esc(layer_of(s->layer)) << "\") (net " << nnum << ") (uuid \""
+           << item_uuid(tstamp++) << "\"))\n";
     }
     std::vector<const Via*> vias;
     for (const auto& v : board.vias) vias.push_back(&v);
@@ -239,7 +253,7 @@ std::string board_to_kicad_pcb(const Board& board) {
         os << "  (via (at " << mm_str(v->pos.x) << " " << mm_str(v->pos.y) << ") (size "
            << mm_str(v->outer_d_nm) << ") (drill " << mm_str(v->hole_d_nm) << ") (layers \""
            << esc(layer_of(v->top_layer)) << "\" \"" << esc(layer_of(v->bottom_layer))
-           << "\") (net " << nnum << ") (tstamp cl-" << (tstamp++) << "))\n";
+           << "\") (net " << nnum << ") (uuid \"" << item_uuid(tstamp++) << "\"))\n";
     }
 
     // ---- copper zones from PlaneZone ----
@@ -254,7 +268,7 @@ std::string board_to_kicad_pcb(const Board& board) {
         std::string nname = ni ? ni->name : "";
         if (z->poly.size() < 3 || nnum == 0) continue;  // never emit net-less copper
         os << "  (zone (net " << nnum << ") (net_name \"" << esc(nname) << "\") (layers \""
-           << esc(layer_of(z->layer)) << "\") (tstamp cl-" << (tstamp++) << ") (hatch edge 0.5)\n";
+           << esc(layer_of(z->layer)) << "\") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
         os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n";
         os << "    (polygon (pts";
@@ -275,7 +289,7 @@ std::string board_to_kicad_pcb(const Board& board) {
         }
         os << "  (zone (net 0) (net_name \"\") (layers";
         for (LayerId l : klayers) os << " \"" << esc(layer_of(l)) << "\"";
-        os << ") (tstamp cl-" << (tstamp++) << ") (hatch edge 0.5)\n";
+        os << ") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
         os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) "
               "(footprints allowed))\n";
