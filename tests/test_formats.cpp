@@ -889,7 +889,9 @@ CT_TEST(kicad_rotated_circle_pad_not_inflated) {
         "  (gr_line (start 90 110) (end 90 90) (layer \"Edge.Cuts\") (width 0.05))\n"
         "  (footprint \"Test:Rect\" (layer \"F.Cu\") (at 100 100 45)\n"
         "    (property \"Reference\" \"J2\" (at 0 -1.5 0))\n"
-        "    (pad \"1\" smd rect (at 0 0) (size 1 2)\n"
+        // Explicit 45-degree pad angle: an omitted angle means 0 and would
+        // leave this pad unrotated (pcbnew reports abs 0 and bbox 1.0 x 2.0).
+        "    (pad \"1\" smd rect (at 0 0 45) (size 1 2)\n"
         "      (layers \"F.Cu\") (net 1 \"GND\"))\n"
         "  )\n"
         ")\n";
@@ -945,7 +947,82 @@ CT_TEST(kicad_rotated_footprint_pad_offset_matches_kicad) {
     CT_CHECK(p8->shape == PadShape::kOval);
     CT_CHECK(p8->pad_w_nm == mm_to_nm(2.4));
     CT_CHECK(p8->pad_h_nm == mm_to_nm(1.6));
-    CT_CHECK_NEAR(p8->rotation_deg, -180.0, 1e-9);
+    // Orientation is the pad's own absolute angle (90), negated into the
+    // Y-up geometry frame. It is NOT (footprint + pad): see
+    // kicad_pad_angle_is_absolute_not_footprint_relative below.
+    CT_CHECK_NEAR(p8->rotation_deg, -90.0, 1e-9);
+}
+
+// The pad angle written in the file is ABSOLUTE, not relative to the
+// footprint. Locks the rule against pcbnew: one pad angle (90) inside
+// footprints rotated 0/90/180 must import as the same orientation every time,
+// and an omitted angle must mean 0 rather than inheriting the footprint.
+//
+// The concrete defect this prevents: a JST-GH connector at 90 degrees has
+// 0.6 x 1.7 mm pads on a 1.25 mm pitch. Their long axis is rotated, so the real
+// gap is 0.65 mm. Treating the angle as footprint-relative kept the long axis
+// unrotated and made the pads overlap, which surfaced as dozens of bogus
+// "clearance 0.000000mm below 0.125000mm" violations between imported pads.
+CT_TEST(kicad_pad_angle_is_absolute_not_footprint_relative) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"A\")\n"
+        "  (gr_line (start 0 0) (end 80 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 80 0) (end 80 80) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 80 80) (end 0 80) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 80) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"T:R0\" (layer \"F.Cu\") (at 10 10 0)\n"
+        "    (property \"Reference\" \"U0\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0 90) (size 4 1) (layers \"F.Cu\") (net 1 \"A\"))\n"
+        "  )\n"
+        "  (footprint \"T:R90\" (layer \"F.Cu\") (at 30 10 90)\n"
+        "    (property \"Reference\" \"U90\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0 90) (size 4 1) (layers \"F.Cu\") (net 1 \"A\"))\n"
+        "  )\n"
+        "  (footprint \"T:R180\" (layer \"F.Cu\") (at 50 10 180)\n"
+        "    (property \"Reference\" \"U180\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0 90) (size 4 1) (layers \"F.Cu\") (net 1 \"A\"))\n"
+        "  )\n"
+        "  (footprint \"T:NOANG\" (layer \"F.Cu\") (at 10 40 90)\n"
+        "    (property \"Reference\" \"UNONE\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 4 1) (layers \"F.Cu\") (net 1 \"A\"))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "pad_angle.kicad_pcb");
+    CT_CHECK(ir.board.terminals.size() == 4);
+
+    const Terminal* u0 = nullptr;
+    const Terminal* u90 = nullptr;
+    const Terminal* u180 = nullptr;
+    const Terminal* unone = nullptr;
+    for (const auto& t : ir.board.terminals) {
+        if (t.component == "U0") u0 = &t;
+        else if (t.component == "U90") u90 = &t;
+        else if (t.component == "U180") u180 = &t;
+        else if (t.component == "UNONE") unone = &t;
+    }
+    CT_CHECK(u0 && u90 && u180 && unone);
+
+    // Absolute: identical file angle -> identical imported orientation,
+    // regardless of how the footprint is rotated.
+    CT_CHECK_NEAR(u0->rotation_deg, -90.0, 1e-9);
+    CT_CHECK_NEAR(u90->rotation_deg, -90.0, 1e-9);
+    CT_CHECK_NEAR(u180->rotation_deg, -90.0, 1e-9);
+    // Omitted angle means 0, it does not inherit the footprint's 90.
+    CT_CHECK_NEAR(unone->rotation_deg, 0.0, 1e-9);
+
+    // A 4x1 pad rotated 90 degrees must occupy 1 x 4, matching pcbnew's
+    // bounding box. The old footprint-relative form gave 4 x 1.
+    const Rect r0 = u0->pad_rect();
+    CT_CHECK(r0.width() < r0.height());
+    CT_CHECK(std::llabs(r0.width() - mm_to_nm(1.0)) <= 2);
+    CT_CHECK(std::llabs(r0.height() - mm_to_nm(4.0)) <= 2);
 }
 
 // Pad shapes/sizes survive import: circle, oval, roundrect (corner radius),

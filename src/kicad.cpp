@@ -336,12 +336,22 @@ class KicadImport {
         if (p.shape == "circle") shape = PadShape::kCircle;
         else if (p.shape == "oval") shape = PadShape::kOval;
         else if (p.shape == "roundrect") shape = PadShape::kRoundRect;
-        // Total pad rotation. KiCad stores the pad angle relative to its
-        // footprint, and its Y axis points down: a file rotation of +theta is
-        // a -theta rotation in the coordinate system the geometry code uses.
-        // Verified against kicad-cli's IPC-2581 export (U2.8: file offset
-        // (7.62,15.24) at footprint 90 lands at +(15.24,-7.62)).
-        double pad_rot = -(frot + p.rot);
+        // Pad orientation is ABSOLUTE in the file. A `(pad ... (at dx dy ANGLE))`
+        // ANGLE already includes the footprint rotation; it is not relative to
+        // it, and an omitted ANGLE means 0 (it does not inherit either).
+        //
+        // Verified against pcbnew on a synthetic board: one pad written at
+        // ANGLE=90 inside footprints rotated 0/90/180 all report absolute
+        // orientation 90, and a pad written at ANGLE=270 in a 90-degree
+        // footprint reports 270. Also verified as a bounding box: for a 4x1 pad
+        // at ANGLE=90 inside a 90-degree footprint KiCad's box is 1x4, which
+        // only the absolute interpretation reproduces (the old -(frot+ang)
+        // form gave 4x1 and so reported overlapping pads at 0.000mm gap).
+        //
+        // The negated sign puts the angle into the geometry code's frame, where
+        // KiCad's Y-down axis is flipped; pad_rect() takes |cos|,|sin| so the
+        // box is unaffected, but pad_gap_nm() depends on the correct sign.
+        double pad_rot = -p.rot;
         Coord corner_r = 0;
         if (shape == PadShape::kRoundRect) {
             // KiCad stores (roundrect_rratio r) relative to the short side
