@@ -1426,6 +1426,7 @@ int cmd_route(const Flags& f) {
             }
         }
         ElectricalContext verify_ctx = verify_resolver.defaultContext();
+        verify_resolver.warm_clearance_table();
         BoardVerifier verifier;
         VerifyResult independent = verifier.verify(engine.committed(), verify_resolver, verify_ctx);
         apply_verifier_gate(report, independent);

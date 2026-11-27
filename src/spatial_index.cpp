@@ -2,23 +2,27 @@
 
 namespace copperline {
 
+namespace {
+
+// Duplicate suppression for a multi-cell item, without the old
+// std::vector<char> seen(items_.size()) that was allocated and zeroed on
+// EVERY query (O(items) per probe in an inner loop). A thread-local stamp
+// buffer keyed by a rolling generation gives the same "first occurrence wins"
+// semantics the seen-buffer had, and is safe under the concurrent queries the
+// escape stage issues against one shared read-only index.
+struct QueryScratch {
+    std::vector<std::uint32_t> stamp;
+    std::uint32_t gen = 0;
+};
+
+thread_local QueryScratch t_query_scratch;
+
+}  // namespace
+
 SpatialIndex::SpatialIndex(Coord cell_nm) : cell_nm_(cell_nm > 0 ? cell_nm : mm_to_nm(1.0)) {}
 
 std::int64_t SpatialIndex::key(Coord cx, Coord cy) {
     return (cx << 32) ^ (cy & 0xFFFFFFFFLL);
-}
-
-std::vector<int>& SpatialIndex::cell(std::int64_t k) {
-    for (auto& [key, vec] : cells_)
-        if (key == k) return vec;
-    cells_.push_back({k, {}});
-    return cells_.back().second;
-}
-
-const std::vector<int>* SpatialIndex::find_cell(std::int64_t k) const {
-    for (const auto& [key, vec] : cells_)
-        if (key == k) return &vec;
-    return nullptr;
 }
 
 void SpatialIndex::insert(const IndexedRect& item) {
@@ -33,14 +37,20 @@ void SpatialIndex::insert(const IndexedRect& item) {
     if (item.rect.y1 < 0) --cy0;
     for (Coord cx = cx0; cx <= cx1; ++cx) {
         for (Coord cy = cy0; cy <= cy1; ++cy) {
-            cell(key(cx, cy)).push_back(id);
+            cells_[key(cx, cy)].push_back(id);
         }
     }
 }
 
-std::vector<int> SpatialIndex::query(const Rect& area) const {
-    std::vector<int> out;
-    std::vector<char> seen(items_.size(), 0);
+void SpatialIndex::query_into(const Rect& area, std::vector<int>& out) const {
+    if (items_.empty()) return;
+    QueryScratch& s = t_query_scratch;
+    if (s.stamp.size() < items_.size()) s.stamp.resize(items_.size(), 0);
+    if (++s.gen == 0) {  // generation wrapped: reset and restart
+        std::fill(s.stamp.begin(), s.stamp.end(), 0);
+        s.gen = 1;
+    }
+    const std::uint32_t gen = s.gen;
     Coord cx0 = area.x1 / cell_nm_;
     Coord cy0 = area.y1 / cell_nm_;
     Coord cx1 = area.x2 / cell_nm_;
@@ -49,15 +59,22 @@ std::vector<int> SpatialIndex::query(const Rect& area) const {
     if (area.y1 < 0) --cy0;
     for (Coord cx = cx0; cx <= cx1; ++cx) {
         for (Coord cy = cy0; cy <= cy1; ++cy) {
-            const std::vector<int>* vec = find_cell(key(cx, cy));
-            if (!vec) continue;
-            for (int id : *vec) {
-                if (seen[id]) continue;
-                seen[id] = 1;
-                if (items_[id].rect.intersects(area)) out.push_back(id);
+            auto it = cells_.find(key(cx, cy));
+            if (it == cells_.end()) continue;
+            for (int id : it->second) {
+                std::uint32_t& mark = s.stamp[static_cast<std::size_t>(id)];
+                if (mark == gen) continue;
+                mark = gen;
+                if (items_[static_cast<std::size_t>(id)].rect.intersects(area))
+                    out.push_back(id);
             }
         }
     }
+}
+
+std::vector<int> SpatialIndex::query(const Rect& area) const {
+    std::vector<int> out;
+    query_into(area, out);
     return out;
 }
 

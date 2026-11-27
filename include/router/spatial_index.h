@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "router/geometry.h"
@@ -29,19 +30,26 @@ class SpatialIndex {
     void insert(const IndexedRect& item);
     // All items whose rect intersects the query (touching counts).
     std::vector<int> query(const Rect& area) const;
+    // Same but appends into the caller's buffer (avoids a per-query vector).
+    void query_into(const Rect& area, std::vector<int>& out) const;
     const IndexedRect& item(int id) const { return items_[id]; }
     std::size_t size() const { return items_.size(); }
 
   private:
     Coord cell_nm_;
     std::vector<IndexedRect> items_;
-    // cell key -> item ids. Key packs two 32-bit cell coords; cell coords for
-    // realistic boards (< 2m) fit comfortably.
-    std::vector<std::pair<std::int64_t, std::vector<int>>> cells_;
+    // cell key -> item ids. Key packs two 32-bit cell coords.
+    //
+    // Hash map, not a sorted/linear vector: the previous linear scan over
+    // every populated cell made each lookup O(cells) and each insert O(cells),
+    // i.e. O(cells^2) to build a board-sized index. This is the escape/verify
+    // neighbour probe, run millions of times per board, so the scan dominated
+    // both stages. Iteration order is still the same x-major, y-minor loop
+    // over the query rectangle, and within a cell ids stay in insertion order,
+    // so query() returns the identical sequence as before.
+    std::unordered_map<std::int64_t, std::vector<int>> cells_;
 
     static std::int64_t key(Coord cx, Coord cy);
-    std::vector<int>& cell(std::int64_t k);
-    const std::vector<int>* find_cell(std::int64_t k) const;
 };
 
 }  // namespace copperline

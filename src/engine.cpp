@@ -422,6 +422,13 @@ RouteReport RouterEngine::run() {
 
     ElectricalContext ctx;
 
+    // Warm the net-pair clearance table once, here, before any worker thread
+    // starts. Clearance is pure in (net pair) and every hot legality predicate
+    // below (sparse-graph obstacles, escape sectors, verifier pairs) resolves
+    // it millions of times per board; the table turns each of those into one
+    // array read. Value-identical by construction — see warm_clearance_table.
+    resolver_.warm_clearance_table();
+
     // Pre-route DRC snapshot: distinguishes an illegal imported board from a
     // violation introduced by this run (connectivity is expected to be open
     // before routing, so only legality is measured here).
@@ -442,7 +449,22 @@ RouteReport RouterEngine::run() {
     std::map<TermId, int> escape_centre_depth;  // Prompt 5: failure attribution
     {
         EscapeOptions escape_options;
-        escape_options.deadline = deadline;
+        // Escape is preprocessing, not routing: give it a bounded slice of the
+        // wall clock instead of the whole deadline. On a dense board this stage
+        // otherwise consumes the entire --timeout and the epoch loop never runs
+        // (measured 147.3 s of 150 s on drone-arm main). The remaining time is
+        // what the greedy epochs actually need to connect terminals.
+        if (deadline != std::chrono::steady_clock::time_point::max() &&
+            options_.escape_deadline_fraction > 0.0 &&
+            options_.escape_deadline_fraction < 1.0) {
+            const auto span = deadline - t0;
+            escape_options.deadline =
+                t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                         std::chrono::duration<double>(span) *
+                         options_.escape_deadline_fraction);
+        } else {
+            escape_options.deadline = deadline;
+        }
         // S1 escape parallelism: footprints plan on the worker pool and each
         // pad's fallback portal attempts fan out on it (deterministic merge,
         // same commit path below). Explicit --threads wins, 0 = auto.

@@ -15,6 +15,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -435,8 +436,13 @@ class RuleResolver {
 
     // Re-point the resolver at an equivalent board that outlives this call
     // (e.g. after the board was moved into an owning engine). The rule set is
-    // unchanged; only the binding moves.
-    void rebind(const Board* board) { board_ = board; }
+    // unchanged; only the binding moves. The warmed clearance table is
+    // dropped because net ids may differ on the new binding.
+    void rebind(const Board* board) {
+        board_ = board;
+        clearance_table_.reset();
+        clearance_nets_ = 0;
+    }
 
     TraceRule traceRule(NetId net, LayerId layer, RegionId region) const;
     Coord requiredTraceWidth(NetId net, LayerId layer, const ElectricalContext& ctx,
@@ -469,6 +475,20 @@ class RuleResolver {
     // final value. All router/verifier callers share this path.
     ClearanceResolution clearanceResolution(NetId a, NetId b, LayerId layer,
                                             const ElectricalContext& ctx) const;
+    // Precomputes the whole net-pair clearance table so the hot legality
+    // predicates (sparse-graph obstacles, escape sectors, verifier) become a
+    // single array read instead of two string-keyed map probes per call.
+    //
+    // Clearance is pure in (net pair): VoltageClearanceModel::resolve ignores
+    // layer and ctx entirely. A warmed table is therefore value-identical to
+    // calling requiredClearance directly — this is allocation/lookup hygiene,
+    // not a semantic change. Call once per board before any worker thread
+    // starts; the table is built under no lock and only read afterwards.
+    // Skipped (leaving the direct path in place) when the pair table would be
+    // too large for the board's net count, so memory stays bounded.
+    void warm_clearance_table();
+    // True when warm_clearance_table() actually installed a table.
+    bool clearance_table_ready() const { return clearance_table_ != nullptr; }
     std::vector<ViaStyle> allowedVias(NetId net, LayerSpan span) const;
     bool select_via(NetId net, LayerSpan span, ViaStyle& out) const;
     // Named style lookup across ALL configured styles (legal or not), so the
@@ -487,6 +507,13 @@ class RuleResolver {
     ImpedanceSystem impedance_;
     VoltageClearanceModel voltage_;
     std::vector<ViaStyle> via_styles_;
+    // Warmed net-pair clearance table (see warm_clearance_table). Dense
+    // N*N Coord, flat row-major, held in a shared_ptr so RuleResolver stays
+    // cheaply copyable (the engine and recovery take it by value) and so a
+    // copy shares the already-warmed table instead of rebuilding it.
+    static constexpr std::size_t kClearanceTableMaxNets = 1024;
+    std::shared_ptr<const std::vector<Coord>> clearance_table_;
+    int clearance_nets_ = 0;
 };
 
 }  // namespace copperline

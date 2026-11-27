@@ -979,9 +979,45 @@ ClearanceResolution RuleResolver::clearanceResolution(NetId a, NetId b, LayerId 
 
 Coord RuleResolver::requiredClearance(NetId a, NetId b, LayerId layer, const ElectricalContext& ctx,
                                       std::string* source_out) const {
+    // Warmed fast path: one array read. Value-identical to the resolution
+    // below (see warm_clearance_table for why layer/ctx cannot matter).
+    if (clearance_table_ != nullptr && a >= 0 && b >= 0 &&
+        a < clearance_nets_ && b < clearance_nets_) {
+        if (source_out != nullptr) {
+            // Only diagnostics ask for the source; fall through to the full
+            // resolution so the reported source stays exact.
+        } else {
+            return (*clearance_table_)[static_cast<std::size_t>(a) *
+                                           static_cast<std::size_t>(clearance_nets_) +
+                                       static_cast<std::size_t>(b)];
+        }
+    }
     ClearanceResolution r = clearanceResolution(a, b, layer, ctx);
     if (source_out) *source_out = r.source;
     return r.value_nm;
+}
+
+void RuleResolver::warm_clearance_table() {
+    if (clearance_table_ != nullptr) return;
+    if (board_ == nullptr) return;
+    const std::size_t n = board_->nets.size();
+    // Bound the table: N*N Coords. 1024 nets = 8 MB, which is inside the
+    // 400 MB budget; larger boards keep the direct (cached-by-caller) path.
+    if (n == 0 || n > kClearanceTableMaxNets) return;
+    auto table = std::make_shared<std::vector<Coord>>(n * n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const NetInfo* na = board_->find_net(static_cast<NetId>(i));
+        // Sparse/reordered ids: only warm when id -> index is the identity
+        // mapping the fast path assumes.
+        if (na == nullptr || na->id != static_cast<NetId>(i)) return;
+        for (std::size_t j = 0; j < n; ++j) {
+            ClearanceResolution r =
+                clearanceResolution(static_cast<NetId>(i), static_cast<NetId>(j), 0, ElectricalContext{});
+            (*table)[i * n + j] = r.value_nm;
+        }
+    }
+    clearance_table_ = std::move(table);
+    clearance_nets_ = static_cast<int>(n);
 }
 
 std::vector<ViaStyle> RuleResolver::allowedVias(NetId net, LayerSpan span) const {

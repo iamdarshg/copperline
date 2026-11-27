@@ -241,6 +241,18 @@ struct EngineOptions {
     int strategy_recovery_depth = 0;   // 0 = engine default (2)
     int strategy_recovery_beam = 0;    // 0 = engine default (4)
     double strategy_astar_scale = 1.0; // multiplies A* expansion budget
+    // Fraction of the total --timeout that the escape preprocessing stage may
+    // consume before it stops and hands the remainder to the routing epochs.
+    //
+    // Without this cap, escape and the greedy epochs share one deadline, so on
+    // a dense board escape can legally consume the ENTIRE run (measured: 147.3
+    // s of a 150 s budget on drone-arm main, 98%) and every remaining task is
+    // reported as `reason="timeout"` having never been attempted. Escape is
+    // preprocessing: its job is to give dense pads an exit, not to route the
+    // board. 0.5 leaves the epochs at least half the wall clock; the exact
+    // split only decides where the cutoff lands, not correctness (any escape
+    // result is legal geometry, and the partial-plan path already exists).
+    double escape_deadline_fraction = 0.5;
     ProgressCallback progress;  // optional per-epoch NDJSON events
     bool enable_ripup = true;
     int max_ripup_generations = 6;
