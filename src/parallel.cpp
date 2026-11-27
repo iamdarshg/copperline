@@ -400,11 +400,21 @@ BatchSelection select_interference_batch(const std::vector<int>& ordered_global_
     // First pass + relaxed passes stream rows: O(batch * remaining), no dense
     // N^2 allocation; corridor buffers are reused by the caller each epoch.
     // The seed (highest-value eligible) is always selected so a degenerate
-    // threshold can never starve the epoch. Relaxation only engages when the
+    // threshold can never starve the epoch. Relaxation engages only when the
     // first pass yields fewer than 2 tasks: when independent work already
     // fills the batch, competitors stay deferred (separation); when only
     // competitors remain, the threshold relaxes so workers never idle and
     // deferred tasks eventually run (final infinite pass guarantees it).
+    //
+    // MEASURED (drone-arm main, 400 MB, 8 threads): filling the batch harder is
+    // a REGRESSION, not a win. Relaxing the interference threshold so epochs
+    // ran 25 tasks instead of 3-10 produced 34 tasks / 560 terminals versus 55
+    // / 593 with the strict pass, and 883 MB peak RSS versus 607 MB. Batch
+    // acceptance collapses (acc 2-5 of 25) because tasks admitted under a
+    // relaxed threshold compete for the same corridors and the arbiter rejects
+    // them, and each rejected candidate has already paid a full graph build.
+    // The batch is therefore a CONCURRENCY CAP that the strict interference
+    // pass is right to leave underfilled; the lever is per-task cost, not width.
     bool seeded = false;
     for (int gi : ordered_global_idx) {
         if ((int)out.selected.size() >= out.effective_width) break;

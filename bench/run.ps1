@@ -40,7 +40,7 @@ foreach ($b in $corpus.boards) {
     $err = Join-Path $runDir "$($b.id).err"
     $args = @("route", $b.path, "--json", "--no-board-echo",
               "--threads", $Threads, "--seed", 42,
-              "--timeout", $TimeoutS, "--memory-mb", $MemoryMb,
+              "--timeout", $TimeoutS, "--memory-budget-mb", $MemoryMb,
               "--report", $rep)
     if ($Epochs -gt 0) { $args += @("--max-epochs", $Epochs) }
 

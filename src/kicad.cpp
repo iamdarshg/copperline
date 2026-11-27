@@ -72,7 +72,14 @@ struct PendingPad {
 
 // Memory bound (router <= 2048MB total): copper-zone polygons are capped;
 // larger outlines warn and skip instead of buffering unbounded copper.
-constexpr std::size_t kMaxZoneVertices = 16384;
+//
+// Raised from 16384 after measuring a real 4-layer board (drone-arm main):
+// its largest single filled_polygon island is 17,355 vertices (F.Cu /GND) and
+// In1.Cu /3V3 is 16,801 -- both were silently dropped by the old cap, so
+// plane-target routing aimed at pours that were never imported. 65536 covers
+// the observed maximum with 3.7x headroom while still bounding one polygon to
+// ~1 MB of integer points.
+constexpr std::size_t kMaxZoneVertices = 65536;
 
 class KicadImport {
   public:
@@ -542,19 +549,34 @@ class KicadImport {
             if (id >= 0) copper.push_back(id);
         }
         // Filled geometry wins when it names the target layer, else the
-        // outline polygon. Collect per-layer filled polygons first.
-        std::map<LayerId, const SexprNode*> filled_by_layer;
+        // outline polygon. Every filled_polygon block is its OWN island.
+        //
+        // A zone's fill is not one polygon: KiCad emits one filled_polygon
+        // block per disjoint island of copper, so a real GND pour routinely
+        // arrives as hundreds of blocks (measured on drone-arm main:
+        // In1.Cu /GND = 271 blocks, F.Cu /GND = 5, B.Cu /GND = 1, In2.Cu /1V1
+        // = 1, In1.Cu /3V3 = 1 -- 279 blocks in total). Keeping only the LAST
+        // block per layer imported that pour as a 51-vertex, 0.69 mm fragment
+        // and discarded the other 270 islands, so every plane-target task
+        // aimed at a plane that was not really there. Emit one PlaneZone per
+        // block, each with its own island id -- which is exactly what
+        // PlaneZone::island exists for.
+        std::multimap<LayerId, const SexprNode*> fills_by_layer;
         for (const SexprNode* fp : z->find_all("filled_polygon")) {
             if (const SexprNode* l = fp->find_child("layer")) {
                 auto a = tail_atoms(l);
                 if (!a.empty()) {
                     LayerId id = copper_layer(a[0], true);
-                    if (id >= 0) filled_by_layer[id] = fp;
+                    if (id >= 0) fills_by_layer.emplace(id, fp);
                 }
             }
         }
-        auto zone_pts = [&](const SexprNode* poly) -> std::vector<Point> {
+        // Set by zone_pts when the vertex cap (not degeneracy) refused a polygon,
+    // so the caller can say which. Reset per polygon.
+    bool zone_pts_over_cap_ = false;
+    auto zone_pts = [&](const SexprNode* poly) -> std::vector<Point> {
             std::vector<Point> out;
+            zone_pts_over_cap_ = false;
             if (!poly) return out;
             const SexprNode* pts = poly->find_child("pts");
             if (!pts) return out;
@@ -564,6 +586,7 @@ class KicadImport {
                 out.push_back({mm_to_nm(num(a[0], "zone pts")), mm_to_nm(num(a[1], "zone pts"))});
                 if (out.size() > kMaxZoneVertices) {
                     out.clear();
+                    zone_pts_over_cap_ = true;
                     return out;  // over cap: caller warns and skips
                 }
             }
@@ -583,29 +606,38 @@ class KicadImport {
             // ESC board: a 192x39mm DGND outline became a pour and produced
             // ~70 fake "clearance 0.000mm" violations). Never fall back to the
             // outline or to another layer's fill.
-            auto fit = filled_by_layer.find(lid);
-            if (fit == filled_by_layer.end()) {
+            auto range = fills_by_layer.equal_range(lid);
+            if (range.first == range.second) {
                 warn("copper zone ignored with warning: unfilled zone (no "
                      "filled_polygon) on layer '" +
                      result_.board.layers[lid].name + "'");
                 continue;
             }
-            std::vector<Point> poly = zone_pts(fit->second);
-            if (poly.size() < 3) {
-                warn("copper zone ignored with warning: degenerate polygon or over "
-                     "vertex cap (16384) on layer '" +
-                     result_.board.layers[lid].name + "'");
-                continue;
+            for (auto it = range.first; it != range.second; ++it) {
+                std::vector<Point> poly = zone_pts(it->second);
+                if (poly.size() < 3) {
+                    // Distinguish the two reasons: a genuinely degenerate
+                    // polygon vs one the vertex cap refused. A dropped pour is
+                    // never silent, and it names the layer so the effect on
+                    // plane-target tasks is traceable.
+                    warn(std::string("copper zone ignored with warning: ") +
+                         (zone_pts_over_cap_ ? "over vertex cap (" +
+                                                   std::to_string(kMaxZoneVertices) + ")"
+                                             : "degenerate polygon") +
+                         " on layer '" + result_.board.layers[lid].name + "'");
+                    zone_pts_over_cap_ = false;
+                    continue;
+                }
+                PlaneZone plane;
+                plane.id = static_cast<int>(b.planes.size());
+                plane.net = net;
+                plane.layer = lid;
+                plane.poly = std::move(poly);
+                plane.island = zone_seq_++;
+                plane.routable = true;
+                b.planes.push_back(std::move(plane));
+                any = true;
             }
-            PlaneZone plane;
-            plane.id = static_cast<int>(b.planes.size());
-            plane.net = net;
-            plane.layer = lid;
-            plane.poly = std::move(poly);
-            plane.island = zone_seq_++;
-            plane.routable = true;
-            b.planes.push_back(std::move(plane));
-            any = true;
         }
         if (!any && !warned_zone_) {
             warn("copper zone ignored with warning: no usable polygon on any listed layer");
