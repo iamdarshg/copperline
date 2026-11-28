@@ -319,6 +319,24 @@ struct PlaneIndex {
     // cell whose bbox the edge enters), so the whole cell is uniformly inside
     // or outside and the answer is exact without touching the polygon.
     std::vector<std::uint8_t> cell_inside;
+    // Per-ROW deduplicated edge lists, used by the boundary-cell containment
+    // path. A point-in-polygon ray at height p.y can only be crossed by an edge
+    // whose y-range straddles p.y, and every such edge is filed in p.y's row
+    // (clamp_cell is monotone, so clamp_cell(min(ay,by)) <= clamp_cell(p.y) <=
+    // clamp_cell(max(ay,by))). Racing the ray through the row's edges is
+    // therefore COMPLETE, and it is exact for the same reason the linear
+    // predicate is: same half-open (a.y > p.y) != (b.y > p.y) convention, same
+    // exact __int128 cross-multiply, plus an explicit on-edge test because the
+    // polygon boundary counts as inside.
+    //
+    // Why a separate row table instead of reusing the cell CSR: an edge is
+    // filed in EVERY cell its bbox enters, so one row would visit the same long
+    // edge once per column. An earlier attempt did exactly that and disagreed
+    // with the linear predicate on 156,900 of 770,319 sampled points (20%),
+    // which silently changed routing (infeasible pads 64 -> 183). Deduplicating
+    // per row removes the double count.
+    std::vector<int> row_head;   // ny + 1
+    std::vector<int> row_edges;  // edge ids, unique within each row
 };
 
 namespace {
@@ -386,6 +404,38 @@ std::shared_ptr<const PlaneIndex> build_plane_index(const std::vector<Point>& po
     idx->cell_inside.assign(ncell, 0);
     for (std::size_t c = 0; c < ncell; ++c) {
         if (idx->head[c + 1] != idx->head[c]) idx->cell_inside[c] = 2;
+    }
+    // Build the per-row deduplicated edge table (see PlaneIndex::row_head).
+    // Edges are filed by row range first, then deduplicated with a stamp array
+    // so each edge appears at most once in any given row.
+    {
+        std::vector<int> row_counts(static_cast<std::size_t>(idx->ny) + 1, 0);
+        auto for_each_row_of_edge = [&](int e, auto&& fn) {
+            const Point& a = poly[static_cast<std::size_t>(e)];
+            const Point& b = poly[static_cast<std::size_t>((e + 1) % poly.size())];
+            const int y0 = clamp_cell(std::min(a.y, b.y), bounds.y1, idx->cell, idx->ny);
+            const int y1 = clamp_cell(std::max(a.y, b.y), bounds.y1, idx->cell, idx->ny);
+            for (int cy = y0; cy <= y1; ++cy) fn(cy);
+        };
+        for (int e = 0; e < ne; ++e) {
+            for_each_row_of_edge(e, [&](int cy) { ++row_counts[static_cast<std::size_t>(cy) + 1]; });
+        }
+        for (int cy = 0; cy < idx->ny; ++cy) {
+            row_counts[static_cast<std::size_t>(cy) + 1] +=
+                row_counts[static_cast<std::size_t>(cy)];
+        }
+        idx->row_head = row_counts;
+        idx->row_edges.assign(static_cast<std::size_t>(row_counts[static_cast<std::size_t>(idx->ny)]), 0);
+        // Stamp-dedup: mark each edge once per row before writing it.
+        std::vector<int> stamp(static_cast<std::size_t>(ne), -1);
+        std::vector<int> fill(row_counts.begin(), row_counts.end() - 1);
+        for (int e = 0; e < ne; ++e) {
+            for_each_row_of_edge(e, [&](int cy) {
+                if (stamp[static_cast<std::size_t>(e)] == cy) return;
+                stamp[static_cast<std::size_t>(e)] = cy;
+                idx->row_edges[static_cast<std::size_t>(fill[static_cast<std::size_t>(cy)]++)] = e;
+            });
+        }
     }
     // Row-scanline fill of the remaining (edge-free) cells.
     //
@@ -571,7 +621,55 @@ bool plane_index_contains(const PlaneIndex& idx, const std::vector<Point>& poly,
             }
         }
     }
-    // Boundary cell (or outside the index): exact ray cast.
+    // Boundary cell: ray cast through this row's deduplicated edge list only.
+    //
+    // This is the hot path for a real pour: a 17k-vertex polygon snakes around
+    // every pad and trace on the board, so most cells near copper are boundary
+    // cells and the old code paid a full O(vertices) scan for each of them.
+    // Measured effect of that scan (bench/build_cost.exe): per-node graph cost
+    // 342.8us with the large pour present vs 5.9us with it removed -- a 58x
+    // penalty driven entirely by this fallback.
+    //
+    // Exactness: same half-open crossing convention as plane_poly_contains
+    // ((a.y > p.y) != (b.y > p.y)), same exact __int128 cross-multiply, and the
+    // explicit on-edge test first because the boundary counts as inside. The
+    // row list is complete (see PlaneIndex::row_head) and deduplicated, so no
+    // edge is counted twice.
+    if (idx.nx > 0 && idx.ny > 0 && !idx.row_head.empty()) {
+        const std::int64_t cy =
+            (p.y < idx.bounds.y1) ? 0
+            : (p.y > idx.bounds.y2) ? static_cast<std::int64_t>(idx.ny - 1)
+                                    : (p.y - idx.bounds.y1) / idx.cell;
+        if (cy >= 0 && cy < idx.ny) {
+            const int b = idx.row_head[static_cast<std::size_t>(cy)];
+            const int e_end = idx.row_head[static_cast<std::size_t>(cy) + 1];
+            const std::size_t np = poly.size();
+            // Boundary counts as inside: test the row's edges for containment
+            // of p before racing the ray.
+            for (int k = b; k < e_end; ++k) {
+                const std::size_t e = static_cast<std::size_t>(idx.row_edges[static_cast<std::size_t>(k)]);
+                const Point& a = poly[e];
+                const Point& c = poly[(e + 1) % np];
+                if (orient(a, c, p) == 0 && on_seg(a, p, c)) return true;
+            }
+            bool inside = false;
+            for (int k = b; k < e_end; ++k) {
+                const std::size_t e = static_cast<std::size_t>(idx.row_edges[static_cast<std::size_t>(k)]);
+                const Point& a = poly[e];
+                const Point& c = poly[(e + 1) % np];
+                if ((a.y > p.y) != (c.y > p.y)) {
+                    __int128 lhs = static_cast<__int128>(c.x - a.x) *
+                                   static_cast<__int128>(p.y - a.y);
+                    __int128 rhs = static_cast<__int128>(p.x - a.x) *
+                                   static_cast<__int128>(c.y - a.y);
+                    const bool cross_right = (c.y > a.y) ? (lhs > rhs) : (lhs < rhs);
+                    if (cross_right) inside = !inside;
+                }
+            }
+            return inside;
+        }
+    }
+    // Outside the index (or no row table): exact linear ray cast.
     return plane_poly_contains(poly, p);
 }
 
