@@ -259,6 +259,49 @@ bool elem_gap_ok(const Element& a, const Element& b, Coord need) {
             if (rect_gap2(a.box, b.box) >= need2) return true;
         }
         const bool disjoint = (a.has_box && b.has_box) && !a.box.intersects(b.box);
+        // Indexed form. The box gate above never fires on a real poured board:
+        // the board-covering pour's box intersects every other island's box, so
+        // every cross-net island pair fell through to the O(n*m) vertex loop.
+        // Measured on drone-arm main: plane x plane was 271 pairs and 40.9 s of
+        // the verifier's 41.8 s clearance stage (all other kind pairs together:
+        // 0.6 s), i.e. 151 ms per pair against 17,355- and ~20-vertex islands.
+        //
+        // Exact reformulation: the boundary distance between two polygons is
+        // the minimum over ONE polygon's edges of that edge's distance to the
+        // other polygon, because a closest pair of points always lies on both
+        // boundaries. Probing with the FEWER-vertex polygon makes that O(m) edge
+        // queries instead of O(n*m) segment pairs, and each query is served by
+        // the target pour's edge grid. Containment (distance 0) is settled first
+        // in both directions, itself via the grid, so a small island sitting
+        // inside a large pour is still an exact hit.
+        const Element* probe = &a;
+        const Element* target = &b;
+        if (b.poly->size() < a.poly->size()) std::swap(probe, target);
+        if (probe->idx != nullptr && target->idx != nullptr) {
+            // Containment has two directions. "probe inside target" is already
+            // covered exactly by the edge loop below (plane_index_seg_dist2
+            // returns 0 when an endpoint is contained). "target inside probe"
+            // needs a scan of the TARGET's vertices, but target is the larger
+            // polygon, so that scan is 16,801 grid lookups per pair -- measured
+            // at 9.5 s of the remaining clearance stage. It is only reachable
+            // when target's box lies within probe's box, which is an exact
+            // necessary condition (target subset of probe implies box subset),
+            // so gate on it.
+            const bool target_may_nest =
+                probe->has_box && target->has_box && probe->box.contains(target->box);
+            if (target_may_nest) {
+                for (const auto& p : *target->poly) {
+                    if (plane_index_contains(*probe->idx, *probe->poly, p)) return false;
+                }
+            }
+            const std::size_t n = probe->poly->size();
+            for (std::size_t i = 0; i < n; ++i) {
+                const Segment e{(*probe->poly)[i], (*probe->poly)[(i + 1) % n]};
+                if (plane_index_seg_dist2(*target->idx, *target->poly, e) < need2)
+                    return false;
+            }
+            return true;
+        }
         __int128 d2 = plane_poly_dist2(*a.poly, *b.poly, disjoint);
         return d2 >= need2;
     }
