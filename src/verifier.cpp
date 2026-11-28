@@ -96,6 +96,12 @@ struct Element {
     Point via_pos{};    // vias: disc center (circle-exact narrow phase)
     Coord via_d = 0;    // vias: full barrel diameter
     int term_id = -1;   // pads
+    // Issue #31: the pad's true shape. `rect` is only the axis-aligned
+    // bounding box, which is a strict superset of the copper for circles,
+    // ovals, rounded rectangles and rotated rectangles, so a box-based
+    // clearance test can only UNDER-estimate the gap. Points into the
+    // board-owned terminal, so it is stable for the verifier's lifetime.
+    const Terminal* term = nullptr;
     int plane_id = -1;  // planes
     int plane_island = 0;
     const std::vector<Point>* poly = nullptr;  // planes (board-owned)
@@ -201,8 +207,47 @@ static __int128 plane_poly_dist2(const std::vector<Point>& a,
 bool elem_gap_ok(const Element& a, const Element& b, Coord need) {
     const bool a_plane = a.kind == Element::Kind::kPlane;
     const bool b_plane = b.kind == Element::Kind::kPlane;
-    // Issue #16: foreign pours keep exact polygon clearance. Trace
-    // centerlines fold half width into the comparison; rects compare edges.
+    // Issue #31: pads are circles/capsules/roundrects, not their bounding
+    // boxes. Every box-based branch below reads `rect`, which is a strict
+    // superset of the copper for every non-rect pad shape, so it can only
+    // UNDER-estimate the gap and report a violation where real copper has
+    // clearance. On drone-arm main that produced 15 false positives on the
+    // untouched source board (KiCad's own DRC: 0 clearance violations), which
+    // made verifier_ok false for every routed output. Shape-aware branches run
+    // first and are exact; the box paths stay for vias/planes/traces.
+    // Shape predicates work in double nm, so the comparison carries a 0.5 nm
+    // tolerance: anything within half a nanometre of the rule passes. That is
+    // far below any manufacturing grid and keeps the branch deterministic.
+    const double need_d = static_cast<double>(need);
+    if (a.term != nullptr && b.kind == Element::Kind::kTrace) {
+        const double gap_nm = pad_seg_dist(
+            *a.term, static_cast<double>(b.seg.a.x), static_cast<double>(b.seg.a.y),
+            static_cast<double>(b.seg.b.x), static_cast<double>(b.seg.b.y));
+        return gap_nm - static_cast<double>(b.width) / 2.0 + 0.5 >= need_d;
+    }
+    if (b.term != nullptr && a.kind == Element::Kind::kTrace) {
+        const double gap_nm = pad_seg_dist(
+            *b.term, static_cast<double>(a.seg.a.x), static_cast<double>(a.seg.a.y),
+            static_cast<double>(a.seg.b.x), static_cast<double>(a.seg.b.y));
+        return gap_nm - static_cast<double>(a.width) / 2.0 + 0.5 >= need_d;
+    }
+    if (a.term != nullptr && b_plane && b.poly != nullptr) {
+        // Exact pad copper vs pour. Indexed when the pour carries an edge grid
+        // (every real pour does), else a straight scan. Never the AABB: that is
+        // the false-positive source this branch exists to remove.
+        if (b.idx != nullptr)
+            return pad_plane_far_indexed(*a.term, *b.poly, *b.idx, b.box, need);
+        return pad_poly_dist(*a.term, *b.poly) + 0.5 >= need_d;
+    }
+    if (b.term != nullptr && a_plane && a.poly != nullptr) {
+        if (a.idx != nullptr)
+            return pad_plane_far_indexed(*b.term, *a.poly, *a.idx, a.box, need);
+        return pad_poly_dist(*b.term, *a.poly) + 0.5 >= need_d;
+    }
+    if (a.term != nullptr && b.term != nullptr) {
+        const Coord g = pad_gap_nm(*a.term, *b.term);
+        return g >= need;
+    }
     if (a_plane && b_plane) {
         if (!a.poly || !b.poly) return true;
         // Exact box gap first: when the cached bounding rects already prove the
@@ -970,6 +1015,7 @@ std::vector<Element> collect_elements(const Board& board) {
         e.layer = t.layer;
         e.rect = t.pad_rect();
         e.term_id = t.id;
+        e.term = &t;  // Issue #31: exact pad shape, not just the AABB.
         elems.push_back(e);
     }
     for (const auto& t : board.traces) {

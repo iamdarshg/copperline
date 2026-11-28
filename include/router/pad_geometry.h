@@ -150,6 +150,185 @@ inline PadCore pad_core(const Terminal& t) {
     return c;
 }
 
+// Point-in-polygon test in double precision, for the shape-aware predicates
+// below. Boundary counts as inside (distance 0), which is the conservative
+// direction for a clearance check.
+inline bool point_in_poly_d(const std::vector<Point>& poly, double x, double y) {
+    if (poly.size() < 3) return false;
+    bool inside = false;
+    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+        const double xi = static_cast<double>(poly[i].x);
+        const double yi = static_cast<double>(poly[i].y);
+        const double xj = static_cast<double>(poly[j].x);
+        const double yj = static_cast<double>(poly[j].y);
+        if (((yi > y) != (yj > y)) &&
+            (x < (xj - xi) * (y - yi) / (yj - yi) + xi))
+            inside = !inside;
+    }
+    return inside;
+}
+
+// Distance from a segment to an integer-nm polygon (0 when either endpoint is
+// inside). Used for pad-vs-pour clearance, where the polygon can be a
+// board-covering pour with tens of thousands of vertices.
+inline double seg_poly_dist_pts(const std::vector<Point>& poly, double ax,
+                                double ay, double bx, double by) {
+    if (point_in_poly_d(poly, ax, ay) || point_in_poly_d(poly, bx, by)) return 0.0;
+    double best = 1e18;
+    for (std::size_t i = 0; i < poly.size(); ++i) {
+        const Point& p1 = poly[i];
+        const Point& p2 = poly[(i + 1) % poly.size()];
+        best = std::min(best, padgeom_detail::seg_seg_dist(
+                                 ax, ay, bx, by, static_cast<double>(p1.x),
+                                 static_cast<double>(p1.y),
+                                 static_cast<double>(p2.x),
+                                 static_cast<double>(p2.y)));
+        if (best == 0.0) break;
+    }
+    return best;
+}
+
+// Board-space outline of a pad's *core* (point / 2-point segment / 4-point
+// rectangle), with `pad_core(t).r` added as a disc to get real copper.
+inline std::vector<std::pair<double, double>> pad_core_outline(const Terminal& t) {
+    const PadCore c = pad_core(t);
+    const double ang = padgeom_detail::deg_to_rad(t.rotation_deg);
+    const double ca = std::cos(ang), sa = std::sin(ang);
+    const double cx = static_cast<double>(t.pos.x);
+    const double cy = static_cast<double>(t.pos.y);
+    std::vector<std::pair<double, double>> pts;
+    switch (c.kind) {
+        case PadCore::Kind::kPoint:
+            pts.emplace_back(cx, cy);
+            break;
+        case PadCore::Kind::kSegment: {
+            // Long axis follows the pad frame's X, or its Y when vertical.
+            const double dir = ang + (c.vertical ? padgeom_detail::kPi / 2.0 : 0.0);
+            const double dx = std::cos(dir), dy = std::sin(dir);
+            for (double s : {-1.0, 1.0})
+                pts.emplace_back(cx + s * c.hx * dx, cy + s * c.hx * dy);
+            break;
+        }
+        case PadCore::Kind::kRect: {
+            const double cs[4][2] = {{c.hx, c.hy}, {-c.hx, c.hy},
+                                     {-c.hx, -c.hy}, {c.hx, -c.hy}};
+            for (const auto& p : cs)
+                pts.emplace_back(cx + p[0] * ca - p[1] * sa,
+                                 cy + p[0] * sa + p[1] * ca);
+            break;
+        }
+    }
+    return pts;
+}
+
+// Distance from a pad's real copper to a segment (e.g. a trace centerline with
+// half width still to be subtracted). 0 when they touch or overlap.
+inline double pad_seg_dist(const Terminal& t, double ax, double ay, double bx,
+                           double by) {
+    using namespace padgeom_detail;
+    const std::vector<std::pair<double, double>> core = pad_core_outline(t);
+    const PadCore c = pad_core(t);
+    double d = 1e18;
+    if (core.size() == 1) {
+        d = point_seg_dist(core[0].first, core[0].second, ax, ay, bx, by);
+    } else if (core.size() == 2) {
+        d = seg_seg_dist(core[0].first, core[0].second, core[1].first, core[1].second,
+                         ax, ay, bx, by);
+    } else {
+        d = seg_poly_dist(core, ax, ay, bx, by);
+    }
+    return std::max(0.0, d - c.r);
+}
+
+// Distance from a pad's real copper to an integer-nm polygon (a pour).
+inline double pad_poly_dist(const Terminal& t, const std::vector<Point>& poly) {
+    using namespace padgeom_detail;
+    const std::vector<std::pair<double, double>> core = pad_core_outline(t);
+    const PadCore c = pad_core(t);
+    double d = 1e18;
+    if (core.size() == 1) {
+        d = seg_poly_dist_pts(poly, core[0].first, core[0].second, core[0].first,
+                              core[0].second);
+    } else if (core.size() == 2) {
+        d = seg_poly_dist_pts(poly, core[0].first, core[0].second, core[1].first,
+                              core[1].second);
+    } else {
+        // Convex rect core vs simple polygon: overlap/containment is 0,
+        // otherwise the minimum edge-to-edge distance. Both containment
+        // directions must be tested (a rect inside a pour, and a pour island
+        // swallowed by the pad are both "touching").
+        d = poly_poly_dist(core, [&] {
+            std::vector<std::pair<double, double>> p;
+            p.reserve(poly.size());
+            for (const auto& v : poly)
+                p.emplace_back(static_cast<double>(v.x), static_cast<double>(v.y));
+            return p;
+        }());
+    }
+    return std::max(0.0, d - c.r);
+}
+
+// Large enough to cover every pad on a real board (the pour polygons are what
+// can be huge, and those go through the indexed segment form instead).
+inline constexpr std::size_t kPadPolyFullScanLimit = 4096;
+
+// Pad copper vs a pour that carries an edge-grid index. Exact, and O(1) in the
+// pour's vertex count, which matters because a both-sided pour test is per
+// (pad, pour) pair: a blind vertex scan here pushed `router verify` from 47 s
+// to 85 s on drone-arm main.
+//
+// The pad's core outline (point / segment / rect) is measured against the
+// indexed polygon edges, then the disc radius folds in algebraically:
+//   copper_dist = core_dist - r >= need   <=>   core_dist >= need + r
+// Squared, so there is no square root and no double rounding on the result.
+// The index returns exact int64-nm squared distances, which convert to long
+// double without loss (80-bit mantissa).
+//
+// Soundness: edge-grid distance is distance to the polygon *boundary*. That
+// under-reports contact in two cases, both handled explicitly below -- a pour
+// that swallowed the pad centre, and a pour island small enough to sit
+// entirely inside the pad.
+inline bool pad_plane_far_indexed(const Terminal& t, const std::vector<Point>& poly,
+                                  const PlaneIndex& idx, const Rect& pour_box,
+                                  Coord need) {
+    const PadCore c = pad_core(t);
+    const Rect pr = t.pad_rect();
+    // Case 1: the pour island fits inside the pad's bounding box, so the pad
+    // could contain it without any boundary edge being near the core.
+    // Conservatively refuse to prove clearance (a real pad over a real island
+    // is a short, and this is vanishingly rare, so the cost is nil).
+    if (pour_box.x1 >= pr.x1 && pour_box.x2 <= pr.x2 && pour_box.y1 >= pr.y1 &&
+        pour_box.y2 <= pr.y2)
+        return false;
+    // Case 2: the pad core sits inside the pour (boundary distance would be a
+    // spurious positive). Contains-the-centre is enough: a pad is small next
+    // to a pour island that covers its centre.
+    if (plane_index_contains(idx, poly, t.pos)) return false;
+    const std::vector<std::pair<double, double>> core = pad_core_outline(t);
+    __int128 best = -1;
+    auto consider = [&](const std::pair<double, double>& u,
+                        const std::pair<double, double>& v) {
+        const Segment s{Point{static_cast<Coord>(std::llround(u.first)),
+                              static_cast<Coord>(std::llround(u.second))},
+                        Point{static_cast<Coord>(std::llround(v.first)),
+                              static_cast<Coord>(std::llround(v.second))}};
+        const __int128 d2 = plane_index_seg_dist2(idx, poly, s);
+        if (best < 0 || d2 < best) best = d2;
+    };
+    if (core.size() == 1) {
+        consider(core[0], core[0]);
+    } else if (core.size() == 2) {
+        consider(core[0], core[1]);
+    } else {
+        for (std::size_t i = 0; i < core.size(); ++i)
+            consider(core[i], core[(i + 1) % core.size()]);
+    }
+    if (best < 0) return false;
+    const long double rhs = static_cast<long double>(need) +
+                            static_cast<long double>(c.r);
+    return static_cast<long double>(best) >= rhs * rhs;
+}
+
 // Edge-to-edge gap between two pads (0 when they touch or overlap).
 inline Coord pad_gap_nm(const Terminal& a, const Terminal& b) {
     using namespace padgeom_detail;
