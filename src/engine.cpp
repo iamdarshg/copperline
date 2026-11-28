@@ -52,6 +52,7 @@ JsonValue EscapeStageInfo::to_json() const {
     r["pads_escaped"] = static_cast<double>(pads_escaped);
     r["pads_infeasible"] = static_cast<double>(pads_infeasible);
     r["pads_already_poured"] = static_cast<double>(pads_already_poured);
+    r["pads_no_route"] = static_cast<double>(pads_no_route);
     r["fanout_pattern"] = fanout_pattern;
     r["fanout_dir"] = static_cast<double>(fanout_dir);
     r["fanout_filtered"] = static_cast<double>(fanout_filtered);
@@ -490,6 +491,7 @@ RouteReport RouterEngine::run() {
         report.escape_stage.pads_escaped = esc.pads_with_candidates;
         report.escape_stage.pads_infeasible = esc.pads_infeasible;
         report.escape_stage.pads_already_poured = esc.pads_already_poured;
+    report.escape_stage.pads_no_route = esc.pads_no_route;
         report.escape_stage.fanout_pattern = esc.fanout_pattern;
         report.escape_stage.fanout_dir = esc.fanout_dir;
         report.escape_stage.fanout_filtered = esc.fanout_filtered;
@@ -500,6 +502,11 @@ RouteReport RouterEngine::run() {
             std::map<TermId, const PadEscapeResult*> by_term;
             for (const auto& p : fp.pads) by_term[p.terminal] = &p;
             std::set<TermId> rejected;
+            // Pads on single-terminal nets have no connection to plan; escape
+            // owns that split (pads_no_route) and they must not be counted as
+            // escape failures here either.
+            std::set<TermId> no_route(fp.no_route_terminals.begin(),
+                                     fp.no_route_terminals.end());
             for (TermId tid : fp.commit_order) {
                 auto it = by_term.find(tid);
                 if (it == by_term.end() || !it->second->has_viable ||
@@ -604,6 +611,7 @@ RouteReport RouterEngine::run() {
             }
             for (const auto& p : fp.pads) {
                 escape_centre_depth[p.terminal] = p.centre_depth;
+                if (no_route.count(p.terminal) != 0) continue;
                 const bool gate_rejected = rejected.count(p.terminal) != 0;
                 if (!p.has_viable || gate_rejected) {
                     report.escape_stage.unresolved_terminals.push_back(p.terminal);

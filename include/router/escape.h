@@ -174,6 +174,11 @@ struct FootprintEscapeResult {
     // stub, so they are neither viable candidates nor failures. Kept separate
     // so the pad census still balances.
     std::vector<TermId> poured_terminals;
+    // Terminals on single-terminal nets. They have nothing to connect to, so
+    // neither taskgen (nets with <2 terminals are skipped) nor the verifier's
+    // connectivity test ever asks for them. Kept out of the escape waves and
+    // out of the failure census.
+    std::vector<TermId> no_route_terminals;
     int fanout_filtered = 0;           // candidates dropped by the pattern filter
 };
 
@@ -214,6 +219,10 @@ struct EscapeResult {
     // Pads already connected by their own net's pour (no escape stub needed).
     int pads_already_poured = 0;
     std::vector<TermId> poured_terminals;
+    // Pads on single-terminal nets: no connection exists to plan an escape for,
+    // so they are neither candidates nor failures (their own census bucket).
+    int pads_no_route = 0;
+    std::vector<TermId> no_route_terminals;
     int fanout_filtered = 0;              // item 21: candidates pattern-filtered
     std::string fanout_pattern = "auto";  // echoed preference
     int fanout_dir = -1;

@@ -1001,7 +1001,13 @@ namespace {
 // category instead of being silently reported as failures.
 void tally_pads(EscapeResult& result) {
     for (const auto& fp : result.footprints) {
+        // Pads on single-terminal nets are booked in their own bucket below;
+        // counting them here too would double-count them and report them as
+        // infeasible when nothing was ever asked of them.
+        const std::set<TermId> no_route(fp.no_route_terminals.begin(),
+                                       fp.no_route_terminals.end());
         for (const auto& p : fp.pads) {
+            if (no_route.count(p.terminal) != 0) continue;
             ++result.pads_total;
             if (p.has_viable)
                 ++result.pads_with_candidates;
@@ -1012,6 +1018,11 @@ void tally_pads(EscapeResult& result) {
             ++result.pads_total;
             ++result.pads_already_poured;
             result.poured_terminals.push_back(tid);
+        }
+        for (TermId tid : fp.no_route_terminals) {
+            ++result.pads_total;
+            ++result.pads_no_route;
+            result.no_route_terminals.push_back(tid);
         }
     }
 }
@@ -1151,6 +1162,7 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
         struct PadAnalysis {
             TermId tid = -1;
             bool has_terminal = false;
+            bool no_route = false;
             std::vector<int> exits;
             int vias = 0;
             double dens = 0.0;
@@ -1190,6 +1202,26 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
                 if (already_poured[i]) break;
             }
         }
+        // Pads on single-terminal nets cannot be escaped to anything, and no
+        // consumer will ever ask for them: taskgen skips nets with fewer than
+        // two terminals (engine.cpp: `if (net.terminals.size() < 2) continue;`)
+        // and the verifier's connectivity test skips them identically. Planning
+        // an exit for them used to burn real budget and then land in the
+        // failure census as "infeasible", which misreported the escape health:
+        // measured on drone-arm main, 56 of 190 "infeasible" pads were
+        // single-terminal pads (mostly KiCad `unconnected-(U30-RESERVED-Pad12)`
+        // style no-connects) that never needed copper at all.
+        std::map<NetId, std::size_t> net_terminal_count;
+        for (const auto& t : board.terminals) ++net_terminal_count[t.net];
+        std::vector<std::uint8_t> no_route(fp.members.size(), 0);
+        for (std::size_t i = 0; i < fp.members.size(); ++i) {
+            const Terminal* t = board.find_terminal(fp.members[i]);
+            if (!t) continue;
+            auto it = net_terminal_count.find(t->net);
+            if (it != net_terminal_count.end() && it->second < 2) no_route[i] = 1;
+        }
+        for (std::size_t i = 0; i < fp.members.size(); ++i)
+            analysis[i].no_route = no_route[i] != 0;
         // An already-expired deadline skips the work entirely (legacy
         // loop-top break semantics: partial footprint, no pads).
         if (!expired()) {
@@ -1197,6 +1229,7 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
                 if (aborted.load()) return;
                 PadAnalysis& s = analysis[k];
                 if (already_poured[k]) return;  // connected by its own pour
+                if (no_route[k]) return;        // single-terminal net: nothing to route to
                 const Terminal* t = board.find_terminal(s.tid);
                 if (!t) return;
                 s.has_terminal = true;
@@ -1235,8 +1268,16 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
         std::map<TermId, int> vias;
         std::map<TermId, double> dens, downstream;
         std::set<TermId> poured;
+        std::set<TermId> no_route_pads;
         for (std::size_t i = 0; i < analysis.size(); ++i) {
             const auto& s = analysis[i];
+            if (s.no_route) {
+                // Single-terminal net: nothing to connect, so this pad is not
+                // part of any escape wave and is not a failure either. Booked
+                // in its own counter so pads_total still adds up.
+                no_route_pads.insert(s.tid);
+                continue;
+            }
             if (!s.has_terminal) continue;
             if (already_poured[i]) {
                 // Connected by its own pour: not part of any escape wave, and
@@ -1251,6 +1292,7 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
             downstream[s.tid] = s.downstream;
         }
         fr.poured_terminals.assign(poured.begin(), poured.end());
+        fr.no_route_terminals.assign(no_route_pads.begin(), no_route_pads.end());
         // Timeout during analysis: the caller merges the partial footprint
         // and stops (legacy push-then-break semantics).
         if (aborted.load()) return fr;
@@ -1698,6 +1740,7 @@ JsonValue EscapeResult::to_json() const {
     r["pads_with_candidates"] = static_cast<double>(pads_with_candidates);
     r["pads_infeasible"] = static_cast<double>(pads_infeasible);
     r["pads_already_poured"] = static_cast<double>(pads_already_poured);
+    r["pads_no_route"] = static_cast<double>(pads_no_route);
     r["fanout_filtered"] = static_cast<double>(fanout_filtered);
     r["fanout_pattern"] = fanout_pattern;
     r["fanout_dir"] = static_cast<double>(fanout_dir);

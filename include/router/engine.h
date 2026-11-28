@@ -147,6 +147,10 @@ struct EscapeStageInfo {
     // so they are neither "escaped" nor a failure. Without this split they
     // showed up as infeasible and made a correctly poured board look broken.
     int pads_already_poured = 0;
+    // Pads on single-terminal nets: no connection exists to plan an escape for.
+    // They are neither "escaped" nor a failure; their own bucket keeps the pad
+    // census balanced (pads_total = escaped + poured + no_route + infeasible).
+    int pads_no_route = 0;
     // Phase 3 item 21: fanout arrangement preference + filtered candidates.
     std::string fanout_pattern = "auto";
     int fanout_dir = -1;
