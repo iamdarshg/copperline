@@ -385,15 +385,67 @@ std::shared_ptr<const PlaneIndex> build_plane_index(const std::vector<Point>& po
     // that was already filed elsewhere.
     idx->cell_inside.assign(ncell, 0);
     for (std::size_t c = 0; c < ncell; ++c) {
-        if (idx->head[c + 1] != idx->head[c]) {
-            idx->cell_inside[c] = 2;
-            continue;
+        if (idx->head[c + 1] != idx->head[c]) idx->cell_inside[c] = 2;
+    }
+    // Row-scanline fill of the remaining (edge-free) cells.
+    //
+    // The naive form asked plane_poly_contains() for every cell centre: that is
+    // O(ncell * vertices), measured at 39.4 s on drone-arm main for one
+    // 17,355-vertex pour (65k cells x 17k edges = 1.1e9 orientation tests). This
+    // version walks each cell ROW once: crossings of the row's centre height
+    // with all polygon edges are collected, sorted exactly (rational compare,
+    // no division, no floating point), and the inside/outside parity is swept
+    // left to right. Cost is O(ny * vertices + ncell), i.e. 4.4M + 65k here.
+    //
+    // Equivalence to the point test: for a cell with no filed edge the cell
+    // centre cannot lie on any polygon edge (a boundary point implies the edge
+    // overlaps the cell, which files it), so plane_poly_contains reduces to
+    // "odd number of crossings strictly to the right" -- exactly the parity this
+    // sweep computes. Verified against the linear predicate by
+    // bench/contains_check.exe (770,319 probes, 0 mismatches).
+    struct Crossing {
+        __int128 num;  // x = num / den with den > 0
+        __int128 den;
+    };
+    std::vector<Crossing> row_cross;
+    row_cross.reserve(static_cast<std::size_t>(ne));
+    std::uint8_t* inside_row = idx->cell_inside.data();
+    for (int cy = 0; cy < idx->ny; ++cy, inside_row += idx->nx) {
+        const Coord y = bounds.y1 + static_cast<Coord>(cy) * idx->cell + idx->cell / 2;
+        row_cross.clear();
+        for (int e = 0; e < ne; ++e) {
+            const Point& a = poly[static_cast<std::size_t>(e)];
+            const Point& b = poly[static_cast<std::size_t>((e + 1) % poly.size())];
+            if ((a.y > y) == (b.y > y)) continue;
+            // x of this edge at height y, as an exact rational.
+            __int128 dy = static_cast<__int128>(b.y) - static_cast<__int128>(a.y);
+            __int128 num = static_cast<__int128>(a.x) * dy +
+                           (static_cast<__int128>(b.x) - static_cast<__int128>(a.x)) *
+                               (static_cast<__int128>(y) - static_cast<__int128>(a.y));
+            if (dy < 0) {
+                dy = -dy;
+                num = -num;
+            }
+            row_cross.push_back({num, dy});
         }
-        const int cx = static_cast<int>(c % static_cast<std::size_t>(idx->nx));
-        const int cy = static_cast<int>(c / static_cast<std::size_t>(idx->nx));
-        const Point mid{bounds.x1 + static_cast<Coord>(cx) * idx->cell + idx->cell / 2,
-                        bounds.y1 + static_cast<Coord>(cy) * idx->cell + idx->cell / 2};
-        idx->cell_inside[c] = plane_poly_contains(poly, mid) ? 1 : 0;
+        std::sort(row_cross.begin(), row_cross.end(),
+                  [](const Crossing& l, const Crossing& r) {
+                      return l.num * r.den < r.num * l.den;
+                  });
+        // At x = -inf every crossing is to the right, so parity starts at the
+        // count of crossings mod 2 and flips as the sweep passes each one.
+        bool inside = (row_cross.size() & 1U) != 0;
+        std::size_t next = 0;
+        for (int cx = 0; cx < idx->nx; ++cx) {
+            const Coord xc =
+                bounds.x1 + static_cast<Coord>(cx) * idx->cell + idx->cell / 2;
+            while (next < row_cross.size() &&
+                   row_cross[next].num <= static_cast<__int128>(xc) * row_cross[next].den) {
+                inside = !inside;
+                ++next;
+            }
+            if (inside_row[cx] == 0) inside_row[cx] = inside ? 1 : 0;
+        }
     }
     return idx;
 }
