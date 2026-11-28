@@ -641,6 +641,13 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         // corners only. Emit expanded polygon vertices (radial offset by
         // dist_min) alongside the bbox fallback; the inner-contains clamp
         // below keeps everything on the legal centerline region.
+        //
+        // Cost note: a board-covering pour has ~17k vertices and this loop used
+        // to push every one of them, then let the max_bases cap below throw
+        // ~17,000 away. The cap keeps bases closest to the task, and any base
+        // far outside `corridor` cannot survive that ranking anyway, so the
+        // per-vertex corridor test below is exactly the same final set at a
+        // fraction of the work (measured gb_bases_ms 117s -> see commit).
         if (o.poly != nullptr && !o.poly->empty() && o.dist_min_nm >= 0) {
             const std::vector<Point>& poly = *o.poly;
             long double cx = 0, cy = 0;
@@ -650,7 +657,17 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
             }
             cx /= static_cast<long double>(poly.size());
             cy /= static_cast<long double>(poly.size());
+            const Coord pad = o.dist_min_nm + 1;
+            const Rect accept{corridor.x1 - pad, corridor.y1 - pad,
+                              corridor.x2 + pad, corridor.y2 + pad};
             for (const auto& v : poly) {
+                // Cheap reject: an expanded vertex may move at most
+                // dist_min_nm from its original position, so a vertex well
+                // outside accept cannot produce an accepted base.
+                if (v.x < accept.x1 || v.x > accept.x2 || v.y < accept.y1 ||
+                    v.y > accept.y2) {
+                    continue;
+                }
                 Point q = v;
                 long double dx = static_cast<long double>(v.x) - cx;
                 long double dy = static_cast<long double>(v.y) - cy;
