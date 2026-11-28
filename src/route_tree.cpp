@@ -104,12 +104,30 @@ NetCopper collect_net_copper(const Board& board, NetId net) {
         out.elems.push_back(e);
     }
     out.dsu = DSU(static_cast<int>(out.elems.size()));
+    // Pair every same-net element against every other, gated by the exact bbox
+    // prefilter inside copper_touch_generic.
+    //
+    // History worth keeping: this loop WAS the single hottest function in the
+    // whole run. 	ask_already_connected rebuilds all same-net copper per call,
+    // and each rebuild re-paired everything: measured on drone-arm main /GND
+    // (213 terminals, 277 pour islands, ~500 elements) it consumed 234 s of a
+    // 321 s arbiter, i.e. ~12 s per call. The bbox gate inside
+    // copper_touch_generic alone cut that to 24.5 s.
+    //
+    // I then tried bucketing the pair loop and BOTH variants were worse:
+    //   * cells sized as (total extent / 64): 70.8 s
+    //   * cells sized as (2 x median element extent): 164 s
+    // Reason: a pour island's bounding box spans the board, so it is filed into
+    // every cell; with 277 GND islands each cell then holds all 277 of them and
+    // the (pads in cell) x (islands in cell) product explodes. A uniform grid
+    // cannot help when the elements themselves are non-uniform by three orders
+    // of magnitude. Reverted deliberately, with the measurement recorded so it
+    // is not retried.
     for (std::size_t i = 0; i < out.elems.size(); ++i) {
         for (std::size_t j = i + 1; j < out.elems.size(); ++j) {
             if (elem_touch(out.elems[i], out.elems[j])) out.dsu.unite((int)i, (int)j);
         }
-    }
-    return out;
+    }    return out;
 }
 
 }  // namespace

@@ -170,6 +170,10 @@ struct FootprintEscapeResult {
     std::vector<PadEscapeResult> pads;  // sorted in eligibility order
     std::vector<TermId> eligibility_order;
     std::vector<TermId> commit_order;  // terminals committed (viable) in order
+    // Terminals already connected by their own net's pour. They need no escape
+    // stub, so they are neither viable candidates nor failures. Kept separate
+    // so the pad census still balances.
+    std::vector<TermId> poured_terminals;
     int fanout_filtered = 0;           // candidates dropped by the pattern filter
 };
 
@@ -207,6 +211,9 @@ struct EscapeResult {
     int pads_total = 0;
     int pads_with_candidates = 0;
     int pads_infeasible = 0;
+    // Pads already connected by their own net's pour (no escape stub needed).
+    int pads_already_poured = 0;
+    std::vector<TermId> poured_terminals;
     int fanout_filtered = 0;              // item 21: candidates pattern-filtered
     std::string fanout_pattern = "auto";  // echoed preference
     int fanout_dir = -1;

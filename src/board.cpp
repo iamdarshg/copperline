@@ -528,8 +528,49 @@ bool plane_index_contains(const PlaneIndex& idx, const std::vector<Point>& poly,
 // affordable for board-covering pours.
 __int128 plane_index_rect_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
                                 const Rect& r) {
-    (void)idx;
-    return plane_rect_poly_dist2(r, poly, &idx.bounds);
+    // Exact distance from a rect to the polygon (0 when they touch/overlap),
+    // computed with the same definition as plane_rect_poly_dist2 but visiting
+    // only the edges near the rect. The linear form loops four rect edges and
+    // runs plane_seg_poly_dist2 on each, and every one of those walks all
+    // vertices -- four O(n) passes for a single via-legality probe, on a pour
+    // with ~17k vertices. That was the gb_via_ms = 443s cost.
+    //
+    // Crucial detail: the answer must be the true distance, so this cannot be
+    // merely "is it far enough" -- callers compare `< c*c`. It is built from
+    // (a) containment/contact, which is 0, and (b) the minimum point-to-polygon
+    // distance over the rect, taken on the rect boundary because a rect vertex
+    // inside the polygon is already covered by the contact test.
+    if (plane_index_rect_hits(idx, poly, r)) return 0;
+    __int128 best = -1;
+    Segment edges[4] = {{{r.x1, r.y1}, {r.x2, r.y1}},
+                        {{r.x2, r.y1}, {r.x2, r.y2}},
+                        {{r.x2, r.y2}, {r.x1, r.y2}},
+                        {{r.x1, r.y2}, {r.x1, r.y1}}};
+    for (const auto& e : edges) {
+        const __int128 d = plane_index_seg_dist2(idx, poly, e);
+        if (best < 0 || d < best) best = d;
+    }
+    return best < 0 ? 0 : best;
+}
+
+// Exact: does the rect touch or overlap the polygon? Index-aware.
+bool plane_index_rect_hits(const PlaneIndex& idx, const std::vector<Point>& poly,
+                           const Rect& r) {
+    if (poly.empty()) return false;
+    if (!r.intersects(idx.bounds)) return false;
+    // A rect containing a polygon vertex, crossed by a polygon edge, or wholly
+    // inside the polygon is contact. All three are answered from the cells whose
+    // extent overlaps `r`: filing guarantees any edge whose bbox meets `r` is
+    // filed in a cell that meets `r`, so the traversal below is a superset of
+    // the offending edges. No O(vertices) fallback is allowed here -- that is
+    // exactly the cost this index exists to remove.
+    if (plane_index_contains(idx, poly, r.center())) return true;
+    bool hit = false;
+    plane_index_for_each_edge(idx, poly, r, [&](const Segment& e) {
+        if (hit) return;
+        if (seg_rect_dist2(e, r) == 0) hit = true;
+    });
+    return hit;
 }
 
 // Exact: is the rect at least `need` from the polygon? Cost order: cached box
@@ -578,8 +619,38 @@ bool plane_index_rect_far(const PlaneIndex& idx, const std::vector<Point>& poly,
 // Exact squared distance from a segment to the polygon, grid-served.
 __int128 plane_index_seg_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
                                const Segment& s) {
-    (void)idx;
-    return plane_seg_poly_dist2(s, poly, &idx.bounds);
+    // Exact point/segment-to-polygon distance using only the edges near `s`.
+    // Semantics must match plane_seg_poly_dist2 exactly: 0 when the segment
+    // touches or lies inside the polygon, otherwise the smallest distance from
+    // the segment to any polygon edge or vertex.
+    if (plane_index_contains(idx, poly, s.a) || plane_index_contains(idx, poly, s.b))
+        return 0;
+    // Ring expansion. Searching only s.bounds() would be WRONG: the nearest
+    // polygon edge can lie outside it. As in plane_index_point_dist2, grow the
+    // query box and stop once the edges already found prove nothing closer can
+    // remain outside the box.
+    __int128 best = -1;
+    Coord radius = idx.cell;
+    for (int guard = 0; guard < 64; ++guard) {
+        const Rect area{s.bounds().x1 - radius, s.bounds().y1 - radius,
+                        s.bounds().x2 + radius, s.bounds().y2 + radius};
+        plane_index_for_each_edge(idx, poly, area, [&](const Segment& e) {
+            const __int128 d = seg_seg_dist2(s, e);
+            if (best < 0 || d < best) best = d;
+        });
+        const Coord floor_d = std::max<Coord>(0, radius - idx.cell);
+        if (best >= 0 && best <= (__int128)floor_d * floor_d) break;
+        const bool whole = area.x1 <= idx.bounds.x1 && area.x2 >= idx.bounds.x2 &&
+                           area.y1 <= idx.bounds.y1 && area.y2 >= idx.bounds.y2;
+        if (whole) break;
+        radius *= 2;
+    }
+    if (best < 0) {
+        // No edge filed anywhere near: fall back to the exact linear form. This
+        // is the degenerate-geometry case, not a hot path.
+        return plane_seg_poly_dist2(s, poly, &idx.bounds);
+    }
+    return best;
 }
 
 bool plane_seg_provably_far(const Segment& s, const std::vector<Point>& poly,

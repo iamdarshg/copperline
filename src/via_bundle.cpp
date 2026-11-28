@@ -89,9 +89,22 @@ bool via_pos_legal(const Board& board, NetId net, Point pos, LayerSpan span,
         Coord c = cc.get(z.net, z.layer);
         if (vr.expanded(c).intersects(z.bounds())) {
             // Issue #14: square bbox broadphase, disc-vs-polygon exact.
+            // Perf: this runs once per barrel per style per legal-layout probe,
+            // and the largest pour here has ~17k vertices, so the unindexed
+            // polygon scans made via legality the top cost (measured
+            // gb_via_ms = 443s for only 211k via edges, vs ~20us per knn edge).
+            // The indexed forms visit only the edges near the query and stay
+            // exact: plane_index_rect_dist2 delegates to the same linear
+            // distance when no index is present.
+            const PlaneIndex* pidx = z.index_ptr();
             __int128 rhs = (__int128)style.outer_nm + (__int128)2 * c;
-            if (plane_rect_poly_dist2(vr, z.poly) < (__int128)c * c &&
-                (__int128)4 * plane_seg_poly_dist2(Segment{pos, pos}, z.poly) <
+            const __int128 rect_d2 = pidx ? plane_index_rect_dist2(*pidx, z.poly, vr)
+                                          : plane_rect_poly_dist2(vr, z.poly, z.bbox_ptr());
+            if (rect_d2 < (__int128)c * c &&
+                (__int128)4 *
+                        (pidx ? plane_index_point_dist2(*pidx, z.poly, pos)
+                              : plane_seg_poly_dist2(Segment{pos, pos}, z.poly,
+                                                     z.bbox_ptr())) <
                     rhs * rhs)
                 return false;
         }

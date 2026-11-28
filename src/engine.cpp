@@ -51,6 +51,7 @@ JsonValue EscapeStageInfo::to_json() const {
     r["pads_total"] = static_cast<double>(pads_total);
     r["pads_escaped"] = static_cast<double>(pads_escaped);
     r["pads_infeasible"] = static_cast<double>(pads_infeasible);
+    r["pads_already_poured"] = static_cast<double>(pads_already_poured);
     r["fanout_pattern"] = fanout_pattern;
     r["fanout_dir"] = static_cast<double>(fanout_dir);
     r["fanout_filtered"] = static_cast<double>(fanout_filtered);
@@ -407,6 +408,10 @@ RouteReport RouterEngine::run() {
     double ms_escape = 0, ms_taskgen = 0, ms_batch = 0, ms_workers = 0;
     double ms_arbiter = 0, ms_recovery = 0, ms_materialize = 0, ms_tuning = 0;
     double ms_attribution = 0, ms_verify = 0, ms_optimizer = 0, ms_hash = 0;
+    // Arbiter sub-stages. `ms_arbiter` lumps four unrelated costs; on
+    // drone-arm main it measured 291 s of a 838 s run, so each part
+    // needs its own name before anything can be optimised honestly.
+    double ms_arb_commit = 0, ms_arb_gate = 0, ms_arb_regen = 0;
     // --time-stages: the pre-epoch setup used to be one opaque "taskgen"
     // bucket, which hid a 700 s stall (one epoch never started on drone-arm
     // main after pours were imported). These sub-stages name every part.
@@ -484,6 +489,7 @@ RouteReport RouterEngine::run() {
         report.escape_stage.pads_total = esc.pads_total;
         report.escape_stage.pads_escaped = esc.pads_with_candidates;
         report.escape_stage.pads_infeasible = esc.pads_infeasible;
+        report.escape_stage.pads_already_poured = esc.pads_already_poured;
         report.escape_stage.fanout_pattern = esc.fanout_pattern;
         report.escape_stage.fanout_dir = esc.fanout_dir;
         report.escape_stage.fanout_filtered = esc.fanout_filtered;
@@ -1457,11 +1463,14 @@ RouteReport RouterEngine::run() {
         {
             // Account hierarchy aggregates and rejected-candidate expansions
             // once (commit_candidates does this for every candidate).
+            const auto t_arb_commit = stage_now();
             ArbiterResult accounting;
             accounting.rejected = arb.rejected;
             accounting.reject_reason = arb.reject_reason;
             commit_candidates(board_, candidates, accounting, report.stats);
+            ms_arb_commit += stage_ms(t_arb_commit, stage_now());
 
+            const auto t_arb_gate = stage_now();
             ArbiterResult gated;
             gated.rejected = arb.rejected;
             gated.reject_reason = arb.reject_reason;
@@ -1532,6 +1541,7 @@ RouteReport RouterEngine::run() {
                 report.stats.expansions_total += c.expansions;
                 gated.accepted.push_back(k);
             }
+            ms_arb_gate += stage_ms(t_arb_gate, stage_now());
             arb = std::move(gated);
         }
         // Record ownership for the accepted candidates (deterministic).
@@ -1620,9 +1630,11 @@ RouteReport RouterEngine::run() {
         if (!arb.accepted.empty()) {
             std::set<NetId> affected;
             for (std::size_t k : arb.accepted) affected.insert(tasks[batch_idx[k]].net);
+            const auto t_arb_regen = stage_now();
             bool grown = false;
             for (NetId net : affected) grown = regenerate_net(net) || grown;
             if (grown) report.stats.tasks_total = active_tasks_total();
+            ms_arb_regen += stage_ms(t_arb_regen, stage_now());
         }
 
         auto epoch_t1 = std::chrono::steady_clock::now();
@@ -3018,6 +3030,8 @@ RouteReport RouterEngine::run() {
             "\"astar_ms\":%.3f,\"fill_ms\":%.3f,\"task_calls\":%lld,"
             "\"pre_density_ms\":%.3f,\"pre_tasks_ms\":%.3f,\"pre_depth_ms\":%.3f,"
             "\"pre_diff_ms\":%.3f,\"pre_corr_ms\":%.3f,"
+            "\"arb_commit_ms\":%.3f,\"arb_gate_ms\":%.3f,"
+            "\"arb_regen_ms\":%.3f,"
             "\"gb_obstacles_ms\":%.3f,\"gb_bases_ms\":%.3f,"
             "\"gb_nodes_ms\":%.3f,\"gb_edges_ms\":%.3f,"
             "\"gb_via_ms\":%.3f,\"gb_final_ms\":%.3f,\"gb_calls\":%lld,"
@@ -3035,6 +3049,7 @@ RouteReport RouterEngine::run() {
             static_cast<long long>(
                 phase_timing.calls.load(std::memory_order_relaxed)),
             ms_pre_density, ms_pre_tasks, ms_pre_depth, ms_pre_diff, ms_pre_corr,
+            ms_arb_commit, ms_arb_gate, ms_arb_regen,
             gbp.obstacles_ns / 1e6, gbp.bases_ns / 1e6, gbp.nodes_ns / 1e6,
             gbp.edges_ns / 1e6, gbp.via_ns / 1e6, gbp.finalize_ns / 1e6,
             static_cast<long long>(gbp.calls),

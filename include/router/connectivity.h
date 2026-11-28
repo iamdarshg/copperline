@@ -84,6 +84,17 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
         const std::vector<Point>* pa = poly_of(a);
         const std::vector<Point>* pb = poly_of(b);
         if (!pa || !pb) return false;
+        // EXACT bbox gate before the O(n*m) edge pairing below.
+        //
+        // Pour islands are correct-by-default spatially disjoint, and this loop
+        // is the dominant cost of connectivity on a poured board: it was
+        // measured at 234 s for /GND alone on drone-arm main (19 tasks, 277 GND
+        // islands), because every island pair with an overlapping layer span
+        // walked all |pa| x |pb| edge pairs even when the islands are centimetres
+        // apart. Disjoint rects cannot contain or cross each other, so returning
+        // false is exact, not a heuristic. The rect accessor already returns the
+        // plane's cached bounds for plane elements.
+        if (!rect_of(a).intersects(rect_of(b))) return false;
         for (const auto& p : *pa) {
             if (plane_poly_contains(*pb, p)) return true;
         }
@@ -107,8 +118,17 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
             return false;
         const std::vector<Point>* poly = poly_of(pl);
         if (!poly) return false;
-        if (is_trace(other)) return plane_seg_hits_poly(seg_of(other), *poly);
-        return plane_rect_hits_poly(rect_of(other), *poly);
+        // The plane's own cached bounds are an exact prefilter for both hit
+        // forms: a trace or pad outside the pour's box cannot touch it. Without
+        // this the predicates walk all 17k vertices of the largest island on
+        // every query, which is what made connectivity checks the top cost.
+        const Rect& plane_box = rect_of(pl);
+        if (is_trace(other)) {
+            if (!seg_of(other).bounds().intersects(plane_box)) return false;
+            return plane_seg_hits_poly(seg_of(other), *poly);
+        }
+        if (!rect_of(other).intersects(plane_box)) return false;
+        return plane_rect_hits_poly(rect_of(other), *poly, &plane_box);
     }
     if (!span_overlap(lo_of(a), hi_of(a), lo_of(b), hi_of(b))) return false;
     const bool a_trace = is_trace(a);

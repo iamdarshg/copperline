@@ -994,6 +994,30 @@ void fan_out_tasks(std::size_t n, int workers, Fn&& fn) {
 
 }  // namespace
 
+namespace {
+
+// Pad census for an EscapeResult. Kept in one place so the parallel and serial
+// paths cannot drift, and so "already poured" pads are counted as their own
+// category instead of being silently reported as failures.
+void tally_pads(EscapeResult& result) {
+    for (const auto& fp : result.footprints) {
+        for (const auto& p : fp.pads) {
+            ++result.pads_total;
+            if (p.has_viable)
+                ++result.pads_with_candidates;
+            else
+                ++result.pads_infeasible;
+        }
+        for (TermId tid : fp.poured_terminals) {
+            ++result.pads_total;
+            ++result.pads_already_poured;
+            result.poured_terminals.push_back(tid);
+        }
+    }
+}
+
+}  // namespace
+
 EscapeResult EscapePlanner::plan(const Board& board, const RuleResolver& resolver,
                                  const ElectricalContext& ctx) const {
     EscapeResult result;
@@ -1061,15 +1085,7 @@ EscapeResult EscapePlanner::plan(const Board& board, const RuleResolver& resolve
         });
         for (auto& fr : out) result.footprints.push_back(std::move(fr));
         result.timed_out = aborted.load();
-        for (const auto& fp : result.footprints) {
-            for (const auto& p : fp.pads) {
-                ++result.pads_total;
-                if (p.has_viable)
-                    ++result.pads_with_candidates;
-                else
-                    ++result.pads_infeasible;
-            }
-        }
+        tally_pads(result);
         return result;
     }
     std::atomic<bool> aborted{false};
@@ -1101,16 +1117,8 @@ EscapeResult EscapePlanner::plan(const Board& board, const RuleResolver& resolve
     result.timed_out = aborted.load();
     result.fanout_pattern = options_.fanout_pattern;
     result.fanout_dir = options_.fanout_dir;
-    for (const auto& fp : result.footprints) {
-        result.fanout_filtered += fp.fanout_filtered;
-        for (const auto& p : fp.pads) {
-            ++result.pads_total;
-            if (p.has_viable)
-                ++result.pads_with_candidates;
-            else
-                ++result.pads_infeasible;
-        }
-    }
+    for (const auto& fp : result.footprints) result.fanout_filtered += fp.fanout_filtered;
+    tally_pads(result);
     return result;
 }
 
@@ -1150,12 +1158,45 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
         };
         std::vector<PadAnalysis> analysis(fp.members.size());
         for (std::size_t i = 0; i < fp.members.size(); ++i) analysis[i].tid = fp.members[i];
+        // Already-connected pads need no escape.
+        //
+        // A pad sitting inside its OWN net's pour is electrically connected
+        // copper already: there is nothing to exit to. Before pours were
+        // imported (279 islands on drone-arm main) every pad genuinely needed a
+        // stub, so this was invisible. With them imported, planning an exit for
+        // a pad that is already poured means building windowed sparse graphs and
+        // running A* waves per portal for a connection that already exists:
+        // measured 203 pads -> 1502 graph builds -> 277s of a 420s budget, with
+        // 90 pads then reported infeasible anyway.
+        //
+        // The test is exact and cheap: the pad centre or any pad corner inside a
+        // same-net, same-layer island. Containment uses the polygon itself, so a
+        // pad merely NEAR a pour still escapes normally.
+        std::vector<std::uint8_t> already_poured(fp.members.size(), 0);
+        for (std::size_t i = 0; i < fp.members.size(); ++i) {
+            const Terminal* t = board.find_terminal(fp.members[i]);
+            if (!t) continue;
+            const Rect pr = t->pad_rect();
+            const Point probes[5] = {pr.center(), {pr.x1, pr.y1}, {pr.x2, pr.y1},
+                                     {pr.x1, pr.y2}, {pr.x2, pr.y2}};
+            for (const auto& z : board.planes) {
+                if (z.net != t->net || z.layer != t->layer) continue;
+                for (const Point& p : probes) {
+                    if (plane_poly_contains(z.poly, p)) {
+                        already_poured[i] = 1;
+                        break;
+                    }
+                }
+                if (already_poured[i]) break;
+            }
+        }
         // An already-expired deadline skips the work entirely (legacy
         // loop-top break semantics: partial footprint, no pads).
         if (!expired()) {
             fan_out_tasks(analysis.size(), pad_threads, [&](std::size_t k) {
                 if (aborted.load()) return;
                 PadAnalysis& s = analysis[k];
+                if (already_poured[k]) return;  // connected by its own pour
                 const Terminal* t = board.find_terminal(s.tid);
                 if (!t) return;
                 s.has_terminal = true;
@@ -1193,13 +1234,23 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
         std::map<TermId, std::vector<int>> exits;
         std::map<TermId, int> vias;
         std::map<TermId, double> dens, downstream;
-        for (const auto& s : analysis) {
+        std::set<TermId> poured;
+        for (std::size_t i = 0; i < analysis.size(); ++i) {
+            const auto& s = analysis[i];
             if (!s.has_terminal) continue;
+            if (already_poured[i]) {
+                // Connected by its own pour: not part of any escape wave, and
+                // not a failure either. Reported separately so the pad census
+                // still adds up (pads_total = escaped + poured + infeasible).
+                poured.insert(s.tid);
+                continue;
+            }
             exits[s.tid] = s.exits;
             vias[s.tid] = s.vias;
             dens[s.tid] = s.dens;
             downstream[s.tid] = s.downstream;
         }
+        fr.poured_terminals.assign(poured.begin(), poured.end());
         // Timeout during analysis: the caller merges the partial footprint
         // and stops (legacy push-then-break semantics).
         if (aborted.load()) return fr;
@@ -1646,6 +1697,7 @@ JsonValue EscapeResult::to_json() const {
     r["pads_total"] = static_cast<double>(pads_total);
     r["pads_with_candidates"] = static_cast<double>(pads_with_candidates);
     r["pads_infeasible"] = static_cast<double>(pads_infeasible);
+    r["pads_already_poured"] = static_cast<double>(pads_already_poured);
     r["fanout_filtered"] = static_cast<double>(fanout_filtered);
     r["fanout_pattern"] = fanout_pattern;
     r["fanout_dir"] = static_cast<double>(fanout_dir);

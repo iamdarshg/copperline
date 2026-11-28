@@ -1252,23 +1252,33 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
     const Board* via_scan = &committed;
     if (max_via_extent > 0) {
         const Rect box = corridor.expanded(via_reach);
-        via_board = committed;  // scalars, nets, defaults, layers, bounds
         auto keep_rect = [&](const Rect& r) { return r.intersects(box); };
-        via_board.keepouts.clear();
+        // Copy ONLY the scalars and metadata, then fill each vector with the
+        // filtered subset. `via_board = committed` would deep-copy every
+        // container first and then clear it, and PlaneZone holds the polygon
+        // by value: on drone-arm main that copied ~15k points (279 islands, the
+        // largest 17,355 vertices) per build for a board slice that is then
+        // discarded. Measured cost of the old form: gb_via_ms = 444s for only
+        // 217k via edges, i.e. ~2ms per via edge against ~20us per knn edge.
+        via_board.width_nm = committed.width_nm;
+        via_board.height_nm = committed.height_nm;
+        via_board.layers = committed.layers;
+        via_board.nets = committed.nets;
+        via_board.defaults = committed.defaults;
+        via_board.source_format = committed.source_format;
+        via_board.source_file = committed.source_file;
+        // diffpairs are not read by the via predicates; keep them out of the
+        // slice entirely rather than paying a copy.
         for (const auto& k : committed.keepouts)
             if (keep_rect(k.rect)) via_board.keepouts.push_back(k);
-        via_board.terminals.clear();
         for (const auto& t : committed.terminals)
             if (keep_rect(t.pad_rect())) via_board.terminals.push_back(t);
-        via_board.traces.clear();
         for (const auto& t : committed.traces)
             if (keep_rect(t.segment().bounds().expanded(t.width_nm / 2)))
                 via_board.traces.push_back(t);
-        via_board.vias.clear();
         for (const auto& v : committed.vias)
             if (keep_rect(Rect::from_center_size(v.pos, v.outer_d_nm, v.outer_d_nm)))
                 via_board.vias.push_back(v);
-        via_board.planes.clear();
         for (const auto& z : committed.planes)
             if (keep_rect(z.bounds())) via_board.planes.push_back(z);
         via_scan = &via_board;

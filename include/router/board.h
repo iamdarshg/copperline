@@ -465,10 +465,17 @@ bool plane_index_seg_far(const PlaneIndex& idx, const std::vector<Point>& poly,
 __int128 plane_index_point_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
                                  Point p);
 // Exact containment (boundary counts as inside), via the grid. Same answer as
-// `plane_poly_contains`, but it ray-casts only through p's own row of cells.
-// Required rather than optional: the hot predicates ask containment on every
-// candidate probe, and the linear form walks all vertices (17,355 on the
-// largest island of drone-arm main), which re-serialised the whole run.
+// `plane_poly_contains`.
+//
+// The first implementation ray-cast only through p's own row of cells and was
+// WRONG: it misses edges that span rows above and below p. Measured against the
+// linear predicate on drone-arm main it disagreed on 156,900 of 770,319 sampled
+// points (20%) and silently changed routing (escape's infeasible-pad count
+// jumped 64 -> 183). The correct and still-cheap form is the per-cell
+// inside/outside flag built with the grid: a cell with no filed edge cannot be
+// crossed by any edge, so every point in it is on the same side. Boundary cells
+// fall back to the exact ray cast. Re-measured: 0 disagreements in 770,319
+// samples (bench/contains_check.cpp).
 bool plane_index_contains(const PlaneIndex& idx, const std::vector<Point>& poly,
                           Point p);
 // Exact: is the rect at least `need` from the polygon? Visits only the edges
@@ -478,6 +485,12 @@ bool plane_index_contains(const PlaneIndex& idx, const std::vector<Point>& poly,
 // the pour, which is exactly how a naive indexed form goes wrong.
 bool plane_index_rect_far(const PlaneIndex& idx, const std::vector<Point>& poly,
                           const Rect& r, Coord need);
+// Exact: does the rect touch or overlap the polygon? Visits only the edges in
+// the cells the rect overlaps (filing guarantees every edge whose bbox meets the
+// rect is filed in one of them), so it is a superset of the offending edges.
+// Same answer as `plane_rect_hits_poly`.
+bool plane_index_rect_hits(const PlaneIndex& idx, const std::vector<Point>& poly,
+                           const Rect& r);
 // Exact squared distance from a rect to the polygon (0 on hit), via the grid.
 // Same answer as `plane_rect_poly_dist2`, but it visits only the edges in the
 // cells the rect overlaps. Required for pads against board-covering pours: the

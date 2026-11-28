@@ -143,6 +143,10 @@ struct EscapeStageInfo {
     int pads_total = 0;
     int pads_escaped = 0;
     int pads_infeasible = 0;
+    // Pads already connected by their own net's pour. They need no escape stub,
+    // so they are neither "escaped" nor a failure. Without this split they
+    // showed up as infeasible and made a correctly poured board look broken.
+    int pads_already_poured = 0;
     // Phase 3 item 21: fanout arrangement preference + filtered candidates.
     std::string fanout_pattern = "auto";
     int fanout_dir = -1;
