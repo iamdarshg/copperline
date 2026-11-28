@@ -1,0 +1,8 @@
+{
+  "maturity": {
+    "caps": {
+      "max_graph_bases": 512,
+      "max_graph_k_nearest": 24
+    }
+  }
+}

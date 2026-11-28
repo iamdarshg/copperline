@@ -1,0 +1,21 @@
+{
+ "ok": true,
+ "board": "board.json",
+ "nets": 470,
+ "terminals": 940,
+ "traces": 1870,
+ "vias": 1520,
+ "keepouts": 17477,
+ "planes": 0,
+ "clearance_required_mm": 0.1,
+ "min_inter_net_gap_mm": 0.15,
+ "min_gap_pair": [
+  "FAN_F0_0_0",
+  "FAN_F0_0_1",
+  1
+ ],
+ "problems": [],
+ "unconnected": [],
+ "problem_count": 0,
+ "unconnected_count": 0
+}

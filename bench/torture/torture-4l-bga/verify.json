@@ -1,0 +1,10 @@
+{
+ "connected": true,
+ "diffpairs": [],
+ "legal": true,
+ "ok": true,
+ "pairs": [],
+ "schema": "copperline/verify-report/1",
+ "unconnected": [],
+ "violations": []
+}

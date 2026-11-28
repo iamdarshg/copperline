@@ -1,0 +1,1800 @@
+{
+  "schema": "copperline/unified-report/1",
+  "generated_from": "bench/out + bench/perf/out",
+  "method": "stage-level timings + sampled counters (no call stacks)",
+  "run_count": 13,
+  "runs": [
+    {
+      "dir": "bench\\out\\capsweep",
+      "dir_name": "capsweep/cap256_k12",
+      "kind": "report",
+      "source": "bench\\out\\capsweep\\cap256_k12.json",
+      "id": "cap256_k12",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 60,
+      "tasks_total": 143,
+      "terminals_connected": 596,
+      "terminals_total": 679,
+      "via_count": 61,
+      "length_mm": 1025.37913,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 23,
+      "engine_time_ms": 432316.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 31470.395,
+            "kind": "wall",
+            "share_pct": 7.266731506249197
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 123.27,
+            "kind": "wall",
+            "share_pct": 0.0284638941702301
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 43636.705,
+            "kind": "wall",
+            "share_pct": 10.076016492719646
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 299517.819,
+            "kind": "wall",
+            "share_pct": 69.16073255548093
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 57371.343,
+            "kind": "wall",
+            "share_pct": 13.247439243578905
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.004,
+            "kind": "wall",
+            "share_pct": 9.236276197040676e-07
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.008,
+            "kind": "wall",
+            "share_pct": 1.8472552394081352e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 0.029,
+            "kind": "wall",
+            "share_pct": 6.696300242854491e-06
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 2.199,
+            "kind": "wall",
+            "share_pct": 0.0005077642839323111
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 952.864,
+            "kind": "wall",
+            "share_pct": 0.22002287705542417
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.014,
+            "kind": "wall",
+            "share_pct": 3.2326966689642367e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 0.316,
+            "kind": "wall",
+            "share_pct": 7.296658195662134e-05
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 295182.061,
+            "kind": "cpu_sum",
+            "share_pct": 68.15957609519272
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 63270.067,
+            "kind": "cpu_sum",
+            "share_pct": 14.60949534543172
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 50772.072,
+            "kind": "cpu_sum",
+            "share_pct": 11.723622002200884
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 1233.825,
+            "kind": "cpu_sum",
+            "share_pct": 0.2848987119703428
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 302.135,
+            "kind": "cpu_sum",
+            "share_pct": 0.06976505771982211
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 483751.236,
+            "kind": "cpu_sum",
+            "share_pct": 111.70150065889514
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 26170.484,
+            "kind": "cpu_sum",
+            "share_pct": 6.042945460855846
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 64800.318,
+            "kind": "cpu_sum",
+            "share_pct": 14.96284086760166
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 8524.533,
+            "kind": "cpu_sum",
+            "share_pct": 1.9683735309696935
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 10687.65,
+            "kind": "cpu_sum",
+            "share_pct": 2.4678521824325443
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 13886.889,
+            "kind": "cpu_sum",
+            "share_pct": 3.2065785580411497
+          }
+        ],
+        "wall_total_ms": 433074.966,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 822.188,
+        "cli_verify_ms": 1086.078,
+        "report_json_ms": 33.362,
+        "serialize_write_ms": 218.931,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "bench\\out\\capsweep",
+      "dir_name": "capsweep/cap512_k24",
+      "kind": "report",
+      "source": "bench\\out\\capsweep\\cap512_k24.json",
+      "id": "cap512_k24",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 61,
+      "tasks_total": 142,
+      "terminals_connected": 597,
+      "terminals_total": 679,
+      "via_count": 62,
+      "length_mm": 1061.52545,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 26,
+      "engine_time_ms": 425196.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 23085.997,
+            "kind": "wall",
+            "share_pct": 5.419029363737163
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 98.11,
+            "kind": "wall",
+            "share_pct": 0.02302958676102458
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 43023.768,
+            "kind": "wall",
+            "share_pct": 10.09906837164604
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 313629.675,
+            "kind": "wall",
+            "share_pct": 73.61901754402652
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 45216.502,
+            "kind": "wall",
+            "share_pct": 10.613773884813387
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.009,
+            "kind": "wall",
+            "share_pct": 2.112590774123139e-06
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.014,
+            "kind": "wall",
+            "share_pct": 3.286252315302662e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 2.406,
+            "kind": "wall",
+            "share_pct": 0.000564765933615586
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 2.897,
+            "kind": "wall",
+            "share_pct": 0.0006800194969594149
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 957.465,
+            "kind": "wall",
+            "share_pct": 0.2247479695050902
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.018,
+            "kind": "wall",
+            "share_pct": 4.225181548246278e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 0.336,
+            "kind": "wall",
+            "share_pct": 7.887005556726388e-05
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 327030.37,
+            "kind": "cpu_sum",
+            "share_pct": 76.76459361334186
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 64136.777,
+            "kind": "cpu_sum",
+            "share_pct": 15.054973708021464
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 58110.157,
+            "kind": "cpu_sum",
+            "share_pct": 13.640331284560798
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 1981.825,
+            "kind": "cpu_sum",
+            "share_pct": 0.46519835676962124
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 363.902,
+            "kind": "cpu_sum",
+            "share_pct": 0.08541955643166207
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 501869.165,
+            "kind": "cpu_sum",
+            "share_pct": 117.80490753287596
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 26563.328,
+            "kind": "cpu_sum",
+            "share_pct": 6.23527129586743
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 69132.376,
+            "kind": "cpu_sum",
+            "share_pct": 16.22760219231244
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 9497.798,
+            "kind": "cpu_sum",
+            "share_pct": 2.2294400476983562
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 10349.504,
+            "kind": "cpu_sum",
+            "share_pct": 2.4293629630167257
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 12329.123,
+            "kind": "cpu_sum",
+            "share_pct": 2.8940435003143783
+          }
+        ],
+        "wall_total_ms": 426017.197,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 846.383,
+        "cli_verify_ms": 1203.489,
+        "report_json_ms": 39.815,
+        "serialize_write_ms": 567.204,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "bench\\out\\mb400-20261127-220553",
+      "dir_name": "mb400-20261127-220553",
+      "kind": "run",
+      "source": "bench\\out\\mb400-20261127-220553\\summary.json",
+      "id": "drone-arm-main",
+      "group": "real",
+      "wall_s": 438.3,
+      "peak_rss_mb": 663.0,
+      "exit": 5,
+      "tasks_routed": 48,
+      "tasks_total": 143,
+      "terminals_connected": 583,
+      "terminals_total": 679,
+      "via_count": 52,
+      "length_mm": 943.573857,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 14,
+      "engine_time_ms": 428901.0,
+      "wall_basis": "harness wall clock",
+      "stage": {
+        "wall": [],
+        "cpu_sum": [],
+        "wall_total_ms": null,
+        "has_data": false
+      },
+      "cli": null,
+      "methods": [],
+      "notes": [
+        "no stage timings (run predates --time-stages)"
+      ]
+    },
+    {
+      "dir": "bench\\out\\padfix-20261127-230120",
+      "dir_name": "padfix-20261127-230120",
+      "kind": "run",
+      "source": "bench\\out\\padfix-20261127-230120\\summary.json",
+      "id": "drone-arm-main",
+      "group": "real",
+      "wall_s": 456.4,
+      "peak_rss_mb": 552.0,
+      "exit": 5,
+      "tasks_routed": 48,
+      "tasks_total": 143,
+      "terminals_connected": 583,
+      "terminals_total": 679,
+      "via_count": 53,
+      "length_mm": 969.626934,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 14,
+      "engine_time_ms": 449241.0,
+      "wall_basis": "harness wall clock",
+      "stage": {
+        "wall": [],
+        "cpu_sum": [],
+        "wall_total_ms": null,
+        "has_data": false
+      },
+      "cli": null,
+      "methods": [],
+      "notes": [
+        "no stage timings (run predates --time-stages)"
+      ]
+    },
+    {
+      "dir": "bench\\out\\perf1",
+      "dir_name": "perf1/main",
+      "kind": "report",
+      "source": "bench\\out\\perf1\\main.json",
+      "id": "main",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 55,
+      "tasks_total": 140,
+      "terminals_connected": 593,
+      "terminals_total": 679,
+      "via_count": 57,
+      "length_mm": 992.224871,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 19,
+      "engine_time_ms": 448561.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 29648.748,
+            "kind": "wall",
+            "share_pct": 6.596819250115166
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 92.69,
+            "kind": "wall",
+            "share_pct": 0.020623440028333568
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 30456.123,
+            "kind": "wall",
+            "share_pct": 6.776459447470607
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 349089.134,
+            "kind": "wall",
+            "share_pct": 77.67201229465854
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 39127.536,
+            "kind": "wall",
+            "share_pct": 8.705840890629654
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.003,
+            "kind": "wall",
+            "share_pct": 6.674972498112061e-07
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.007,
+            "kind": "wall",
+            "share_pct": 1.5574935828928146e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 8.516,
+            "kind": "wall",
+            "share_pct": 0.001894802193130744
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 0.83,
+            "kind": "wall",
+            "share_pct": 0.0001846742391144337
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 1015.968,
+            "kind": "wall",
+            "share_pct": 0.22605194863206385
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.013,
+            "kind": "wall",
+            "share_pct": 2.892488082515227e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 0.486,
+            "kind": "wall",
+            "share_pct": 0.0001081345544694154
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 479998.286,
+            "kind": "cpu_sum",
+            "share_pct": 106.79917860636426
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 45706.237,
+            "kind": "cpu_sum",
+            "share_pct": 10.169595832239732
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 89924.226,
+            "kind": "cpu_sum",
+            "share_pct": 20.008057848800455
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 2053.138,
+            "kind": "cpu_sum",
+            "share_pct": 0.4568213228276267
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 289.061,
+            "kind": "cpu_sum",
+            "share_pct": 0.06431580750922569
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 643129.485,
+            "kind": "cpu_sum",
+            "share_pct": 143.0957208366658
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 23078.316,
+            "kind": "cpu_sum",
+            "share_pct": 5.134904153424652
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 63896.649,
+            "kind": "cpu_sum",
+            "share_pct": 14.216945826550651
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 11443.895,
+            "kind": "cpu_sum",
+            "share_pct": 2.546256146542738
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 5140.616,
+            "kind": "cpu_sum",
+            "share_pct": 1.1437823474451612
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 6178.395,
+            "kind": "cpu_sum",
+            "share_pct": 1.3746872235824357
+          }
+        ],
+        "wall_total_ms": 449440.054,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 848.46,
+        "cli_verify_ms": 999.984,
+        "report_json_ms": 54.226,
+        "serialize_write_ms": 264.804,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "bench\\out\\relax1",
+      "dir_name": "relax1/main",
+      "kind": "report",
+      "source": "bench\\out\\relax1\\main.json",
+      "id": "main",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 34,
+      "tasks_total": 149,
+      "terminals_connected": 560,
+      "terminals_total": 679,
+      "via_count": 45,
+      "length_mm": 839.433772,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 8,
+      "engine_time_ms": 439570.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 26395.896,
+            "kind": "wall",
+            "share_pct": 5.994063591915204
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 158.285,
+            "kind": "wall",
+            "share_pct": 0.03594385868342177
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 15688.273,
+            "kind": "wall",
+            "share_pct": 3.5625426774422166
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 377654.599,
+            "kind": "wall",
+            "share_pct": 85.75900140632604
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 19555.934,
+            "kind": "wall",
+            "share_pct": 4.440823376304281
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.004,
+            "kind": "wall",
+            "share_pct": 9.083326577609192e-07
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.009,
+            "kind": "wall",
+            "share_pct": 2.043748479962068e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 19.298,
+            "kind": "wall",
+            "share_pct": 0.004382250907367554
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 0.427,
+            "kind": "wall",
+            "share_pct": 9.696451121597811e-05
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 893.313,
+            "kind": "wall",
+            "share_pct": 0.202856342875595
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.023,
+            "kind": "wall",
+            "share_pct": 5.222912782125285e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 1.239,
+            "kind": "wall",
+            "share_pct": 0.00028135604074144474
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 1113673.013,
+            "kind": "cpu_sum",
+            "share_pct": 252.89639194372515
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 43374.496,
+            "kind": "cpu_sum",
+            "share_pct": 9.849617807680088
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 185946.583,
+            "kind": "cpu_sum",
+            "share_pct": 42.225338484487835
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 8670.006,
+            "kind": "cpu_sum",
+            "share_pct": 1.9688123981957788
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 663.926,
+            "kind": "cpu_sum",
+            "share_pct": 0.150766417034144
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 1229860.696,
+            "kind": "cpu_sum",
+            "share_pct": 279.28065866834345
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 43775.907,
+            "kind": "cpu_sum",
+            "share_pct": 9.940771487801207
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 117139.763,
+            "kind": "cpu_sum",
+            "share_pct": 26.600468063818546
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 18460.569,
+            "kind": "cpu_sum",
+            "share_pct": 4.1920844258872085
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 10126.366,
+            "kind": "cpu_sum",
+            "share_pct": 2.299527235559952
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 15299.663,
+            "kind": "cpu_sum",
+            "share_pct": 3.4742958889090994
+          }
+        ],
+        "wall_total_ms": 440367.3,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 3029.534,
+        "cli_verify_ms": 1393.253,
+        "report_json_ms": 81.368,
+        "serialize_write_ms": 604.736,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "bench\\out\\relax2",
+      "dir_name": "relax2/main",
+      "kind": "report",
+      "source": "bench\\out\\relax2\\main.json",
+      "id": "main",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 46,
+      "tasks_total": 145,
+      "terminals_connected": 576,
+      "terminals_total": 679,
+      "via_count": 52,
+      "length_mm": 861.50715,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 17,
+      "engine_time_ms": 427464.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 28910.639,
+            "kind": "wall",
+            "share_pct": 6.753957405668818
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 113.136,
+            "kind": "wall",
+            "share_pct": 0.02643026067489368
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 31953.431,
+            "kind": "wall",
+            "share_pct": 7.4647990983173225
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 331507.505,
+            "kind": "wall",
+            "share_pct": 77.44510830181038
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 34724.381,
+            "kind": "wall",
+            "share_pct": 8.11213443646872
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.003,
+            "kind": "wall",
+            "share_pct": 7.008448418247156e-07
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.008,
+            "kind": "wall",
+            "share_pct": 1.868919578199242e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 1.756,
+            "kind": "wall",
+            "share_pct": 0.00041022784741473353
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 1.019,
+            "kind": "wall",
+            "share_pct": 0.0002380536312731284
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 842.592,
+            "kind": "wall",
+            "share_pct": 0.19684208565425693
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.013,
+            "kind": "wall",
+            "share_pct": 3.036994314573768e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 0.319,
+            "kind": "wall",
+            "share_pct": 7.452316818069477e-05
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 634382.804,
+            "kind": "cpu_sum",
+            "share_pct": 148.20130530856653
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 70221.732,
+            "kind": "cpu_sum",
+            "share_pct": 16.404846218732526
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 122893.458,
+            "kind": "cpu_sum",
+            "share_pct": 28.70974871110078
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 3917.209,
+            "kind": "cpu_sum",
+            "share_pct": 0.9151185739997841
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 1159.057,
+            "kind": "cpu_sum",
+            "share_pct": 0.2707730399436098
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 871459.516,
+            "kind": "cpu_sum",
+            "share_pct": 203.5859688825544
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 64339.027,
+            "kind": "cpu_sum",
+            "share_pct": 15.030558400323704
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 126588.482,
+            "kind": "cpu_sum",
+            "share_pct": 29.57296154804029
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 15553.052,
+            "kind": "cpu_sum",
+            "share_pct": 3.633425422943859
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 18524.485,
+            "kind": "cpu_sum",
+            "share_pct": 4.327596586569773
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 38501.877,
+            "kind": "cpu_sum",
+            "share_pct": 8.994613965339887
+          }
+        ],
+        "wall_total_ms": 428054.802,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 2748.919,
+        "cli_verify_ms": 798.329,
+        "report_json_ms": 32.45,
+        "serialize_write_ms": 499.96,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "",
+      "dir_name": "rss2",
+      "kind": "report",
+      "source": "bench\\out\\rss2.json",
+      "id": "rss2",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 21,
+      "tasks_total": 150,
+      "terminals_connected": 547,
+      "terminals_total": 679,
+      "via_count": 33,
+      "length_mm": 792.762315,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 4,
+      "engine_time_ms": 91794.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 147327.016,
+            "kind": "wall",
+            "share_pct": 89.61929611324925
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 177.949,
+            "kind": "wall",
+            "share_pct": 0.10824670557405841
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 3116.635,
+            "kind": "wall",
+            "share_pct": 1.8958548304671874
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 6720.468,
+            "kind": "wall",
+            "share_pct": 4.088073104742826
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 5532.102,
+            "kind": "wall",
+            "share_pct": 3.3651878706801366
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.003,
+            "kind": "wall",
+            "share_pct": 1.8249055444097758e-06
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.008,
+            "kind": "wall",
+            "share_pct": 4.866414785092736e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 2.202,
+            "kind": "wall",
+            "share_pct": 0.0013394806695967755
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 0.272,
+            "kind": "wall",
+            "share_pct": 0.00016545810269315303
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 1515.114,
+            "kind": "wall",
+            "share_pct": 0.9216466463376244
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.011,
+            "kind": "wall",
+            "share_pct": 6.691320329502511e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 0.29,
+            "kind": "wall",
+            "share_pct": 0.00017640753595961166
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 17298.999,
+            "kind": "cpu_sum",
+            "share_pct": 10.523013062613055
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 10585.058,
+            "kind": "cpu_sum",
+            "share_pct": 6.438910344033018
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 3059.756,
+            "kind": "cpu_sum",
+            "share_pct": 1.861255229647026
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 120.643,
+            "kind": "cpu_sum",
+            "share_pct": 0.07338735986474286
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 106.425,
+            "kind": "cpu_sum",
+            "share_pct": 0.0647385241879368
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 52958.992,
+            "kind": "cpu_sum",
+            "share_pct": 32.21505270905099
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 3504.427,
+            "kind": "cpu_sum",
+            "share_pct": 2.1317494207597725
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 2638.788,
+            "kind": "cpu_sum",
+            "share_pct": 1.6051796172406612
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 1553.653,
+            "kind": "cpu_sum",
+            "share_pct": 0.9450899912629604
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 771.377,
+            "kind": "cpu_sum",
+            "share_pct": 0.4692300547100599
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 596.194,
+            "kind": "cpu_sum",
+            "share_pct": 0.3626659120479473
+          }
+        ],
+        "wall_total_ms": 164392.07,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 757.724,
+        "cli_verify_ms": 1587.939,
+        "report_json_ms": 31.79,
+        "serialize_write_ms": 21.837,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "",
+      "dir_name": "stages-main",
+      "kind": "report",
+      "source": "bench\\out\\stages-main.json",
+      "id": "stages-main",
+      "group": null,
+      "wall_s": null,
+      "peak_rss_mb": null,
+      "exit": null,
+      "tasks_routed": 7,
+      "tasks_total": 155,
+      "terminals_connected": 525,
+      "terminals_total": 679,
+      "via_count": 21,
+      "length_mm": 578.683486,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 1,
+      "engine_time_ms": 162893.0,
+      "wall_basis": null,
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 147327.016,
+            "kind": "wall",
+            "share_pct": 89.61929611324925
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 177.949,
+            "kind": "wall",
+            "share_pct": 0.10824670557405841
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 3116.635,
+            "kind": "wall",
+            "share_pct": 1.8958548304671874
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 6720.468,
+            "kind": "wall",
+            "share_pct": 4.088073104742826
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 5532.102,
+            "kind": "wall",
+            "share_pct": 3.3651878706801366
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.003,
+            "kind": "wall",
+            "share_pct": 1.8249055444097758e-06
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.008,
+            "kind": "wall",
+            "share_pct": 4.866414785092736e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 2.202,
+            "kind": "wall",
+            "share_pct": 0.0013394806695967755
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 0.272,
+            "kind": "wall",
+            "share_pct": 0.00016545810269315303
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 1515.114,
+            "kind": "wall",
+            "share_pct": 0.9216466463376244
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 0.011,
+            "kind": "wall",
+            "share_pct": 6.691320329502511e-06
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 0.29,
+            "kind": "wall",
+            "share_pct": 0.00017640753595961166
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "graph_ms",
+            "name": "graph",
+            "ms": 17298.999,
+            "kind": "cpu_sum",
+            "share_pct": 10.523013062613055
+          },
+          {
+            "key": "guide_ms",
+            "name": "guidance",
+            "ms": 10585.058,
+            "kind": "cpu_sum",
+            "share_pct": 6.438910344033018
+          },
+          {
+            "key": "soft_ms",
+            "name": "soft-cost",
+            "ms": 3059.756,
+            "kind": "cpu_sum",
+            "share_pct": 1.861255229647026
+          },
+          {
+            "key": "astar_ms",
+            "name": "astar",
+            "ms": 120.643,
+            "kind": "cpu_sum",
+            "share_pct": 0.07338735986474286
+          },
+          {
+            "key": "fill_ms",
+            "name": "fill",
+            "ms": 106.425,
+            "kind": "cpu_sum",
+            "share_pct": 0.0647385241879368
+          },
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 52958.992,
+            "kind": "cpu_sum",
+            "share_pct": 32.21505270905099
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 3504.427,
+            "kind": "cpu_sum",
+            "share_pct": 2.1317494207597725
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 2638.788,
+            "kind": "cpu_sum",
+            "share_pct": 1.6051796172406612
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 1553.653,
+            "kind": "cpu_sum",
+            "share_pct": 0.9450899912629604
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 771.377,
+            "kind": "cpu_sum",
+            "share_pct": 0.4692300547100599
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 596.194,
+            "kind": "cpu_sum",
+            "share_pct": 0.3626659120479473
+          }
+        ],
+        "wall_total_ms": 164392.07,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 757.724,
+        "cli_verify_ms": 1587.939,
+        "report_json_ms": 31.79,
+        "serialize_write_ms": 21.837,
+        "board_bytes": 2285788,
+        "output_bytes": 0,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level (--time-stages)"
+      ],
+      "notes": []
+    },
+    {
+      "dir": "bench\\perf\\out\\perfsmoke-20261128-002948",
+      "dir_name": "perfsmoke-20261128-002948",
+      "kind": "perf",
+      "source": "bench\\perf\\out\\perfsmoke-20261128-002948\\summary.json",
+      "id": "drone-arm-main",
+      "group": null,
+      "wall_s": 143.761,
+      "peak_rss_mb": 42.742,
+      "exit": 5,
+      "tasks_routed": 0,
+      "tasks_total": 176,
+      "terminals_connected": 496,
+      "terminals_total": 679,
+      "via_count": 18,
+      "length_mm": 523.058506,
+      "verifier_ok": false,
+      "status": "VIOLATION",
+      "epochs": 0,
+      "engine_time_ms": 139516.0,
+      "wall_basis": "sampled process lifetime",
+      "stage": {
+        "wall": [
+          {
+            "key": "escape_ms",
+            "name": "escape",
+            "ms": 139337.354,
+            "kind": "wall",
+            "share_pct": 98.7048996855395
+          },
+          {
+            "key": "taskgen_ms",
+            "name": "taskgen",
+            "ms": 138.622,
+            "kind": "wall",
+            "share_pct": 0.09819815154670483
+          },
+          {
+            "key": "batch_ms",
+            "name": "batch",
+            "ms": 0.0,
+            "kind": "wall",
+            "share_pct": 0.0
+          },
+          {
+            "key": "workers_ms",
+            "name": "workers",
+            "ms": 0.0,
+            "kind": "wall",
+            "share_pct": 0.0
+          },
+          {
+            "key": "arbiter_ms",
+            "name": "arbiter",
+            "ms": 0.0,
+            "kind": "wall",
+            "share_pct": 0.0
+          },
+          {
+            "key": "recovery_ms",
+            "name": "recovery",
+            "ms": 0.012,
+            "kind": "wall",
+            "share_pct": 8.500655152576489e-06
+          },
+          {
+            "key": "materialize_ms",
+            "name": "materialize",
+            "ms": 0.008,
+            "kind": "wall",
+            "share_pct": 5.6671034350509924e-06
+          },
+          {
+            "key": "tuning_ms",
+            "name": "tuning",
+            "ms": 10.496,
+            "kind": "wall",
+            "share_pct": 0.007435239706786903
+          },
+          {
+            "key": "attribution_ms",
+            "name": "attribution",
+            "ms": 0.65,
+            "kind": "wall",
+            "share_pct": 0.0004604521540978931
+          },
+          {
+            "key": "verify_ms",
+            "name": "verify",
+            "ms": 1672.181,
+            "kind": "wall",
+            "share_pct": 1.1845528361408755
+          },
+          {
+            "key": "optimizer_ms",
+            "name": "optimizer",
+            "ms": 1.21,
+            "kind": "wall",
+            "share_pct": 0.0008571493945514625
+          },
+          {
+            "key": "hash_ms",
+            "name": "hash",
+            "ms": 5.057,
+            "kind": "wall",
+            "share_pct": 0.003582317758881609
+          }
+        ],
+        "cpu_sum": [
+          {
+            "key": "gb_edges_ms",
+            "name": "gb.edges",
+            "ms": 40168.447,
+            "kind": "cpu_sum",
+            "share_pct": 28.454842996795467
+          },
+          {
+            "key": "gb_via_ms",
+            "name": "gb.vias",
+            "ms": 2398.601,
+            "kind": "cpu_sum",
+            "share_pct": 1.6991399958020932
+          },
+          {
+            "key": "gb_nodes_ms",
+            "name": "gb.nodes",
+            "ms": 634.941,
+            "kind": "cpu_sum",
+            "share_pct": 0.44978454026933906
+          },
+          {
+            "key": "gb_final_ms",
+            "name": "gb.finalize",
+            "ms": 1297.507,
+            "kind": "cpu_sum",
+            "share_pct": 0.9191382970878386
+          },
+          {
+            "key": "gb_obstacles_ms",
+            "name": "gb.obstacles",
+            "ms": 480.37,
+            "kind": "cpu_sum",
+            "share_pct": 0.34028830963693063
+          },
+          {
+            "key": "gb_bases_ms",
+            "name": "gb.bases",
+            "ms": 136.624,
+            "kind": "cpu_sum",
+            "share_pct": 0.09678279246380085
+          }
+        ],
+        "wall_total_ms": 141165.59,
+        "has_data": true
+      },
+      "cli": {
+        "event": "cli_timings",
+        "import_ms": 882.0,
+        "cli_verify_ms": 1538.494,
+        "report_json_ms": 30.002,
+        "serialize_write_ms": 34.271,
+        "board_bytes": 2285788,
+        "output_bytes": 206718,
+        "threads": 8
+      },
+      "methods": [
+        "stage-level + sampled counters (no call stacks)"
+      ],
+      "notes": [
+        "sampled every 27.51 ms (5225 samples, kernel32)"
+      ]
+    },
+    {
+      "dir": "bench\\perf\\out\\selftest-20261128-000542",
+      "dir_name": "selftest-20261128-000542",
+      "kind": "selftest",
+      "source": "bench\\perf\\out\\selftest-20261128-000542\\summary.json",
+      "id": "selftest-20261128-000542",
+      "group": null,
+      "wall_s": 5.936,
+      "peak_rss_mb": 120.734,
+      "exit": 0,
+      "tasks_routed": null,
+      "tasks_total": null,
+      "terminals_connected": null,
+      "terminals_total": null,
+      "via_count": null,
+      "length_mm": null,
+      "verifier_ok": null,
+      "status": null,
+      "epochs": null,
+      "engine_time_ms": null,
+      "wall_basis": "sampled process lifetime",
+      "stage": {
+        "wall": [],
+        "cpu_sum": [],
+        "wall_total_ms": null,
+        "has_data": false
+      },
+      "cli": null,
+      "methods": [
+        "stage-level + sampled counters (no call stacks)"
+      ],
+      "notes": [
+        "synthetic self-test; not a router run"
+      ]
+    },
+    {
+      "dir": "bench\\perf\\out\\selftest-20261128-001635",
+      "dir_name": "selftest-20261128-001635",
+      "kind": "selftest",
+      "source": "bench\\perf\\out\\selftest-20261128-001635\\summary.json",
+      "id": "selftest-20261128-001635",
+      "group": null,
+      "wall_s": 6.821,
+      "peak_rss_mb": 103.305,
+      "exit": 0,
+      "tasks_routed": null,
+      "tasks_total": null,
+      "terminals_connected": null,
+      "terminals_total": null,
+      "via_count": null,
+      "length_mm": null,
+      "verifier_ok": null,
+      "status": null,
+      "epochs": null,
+      "engine_time_ms": null,
+      "wall_basis": "sampled process lifetime",
+      "stage": {
+        "wall": [],
+        "cpu_sum": [],
+        "wall_total_ms": null,
+        "has_data": false
+      },
+      "cli": null,
+      "methods": [
+        "stage-level + sampled counters (no call stacks)"
+      ],
+      "notes": [
+        "synthetic self-test; not a router run"
+      ]
+    },
+    {
+      "dir": "bench\\perf\\out\\selftest-20261128-002844",
+      "dir_name": "selftest-20261128-002844",
+      "kind": "selftest",
+      "source": "bench\\perf\\out\\selftest-20261128-002844\\summary.json",
+      "id": "selftest-20261128-002844",
+      "group": null,
+      "wall_s": 5.253,
+      "peak_rss_mb": 103.484,
+      "exit": 0,
+      "tasks_routed": null,
+      "tasks_total": null,
+      "terminals_connected": null,
+      "terminals_total": null,
+      "via_count": null,
+      "length_mm": null,
+      "verifier_ok": null,
+      "status": null,
+      "epochs": null,
+      "engine_time_ms": null,
+      "wall_basis": "sampled process lifetime",
+      "stage": {
+        "wall": [],
+        "cpu_sum": [],
+        "wall_total_ms": null,
+        "has_data": false
+      },
+      "cli": null,
+      "methods": [
+        "stage-level + sampled counters (no call stacks)"
+      ],
+      "notes": [
+        "synthetic self-test; not a router run"
+      ]
+    }
+  ],
+  "skipped": [
+    {
+      "path": "bench\\out\\an-main.json",
+      "reason": "not a route report (schema=copperline/analyze-report/1)"
+    },
+    {
+      "path": "bench\\out\\verify-main-fixed.json",
+      "reason": "not a route report (schema=copperline/verify-report/1)"
+    },
+    {
+      "path": "bench\\out\\verify-main-raw.json",
+      "reason": "not a route report (schema=copperline/verify-report/1)"
+    }
+  ]
+}

@@ -16,3 +16,9 @@ probe_report.json
 build-linux/
 ruvector.db
 ruvector.db-*
+
+# bench scratch: throwaway patch scripts, probe boards, run output
+bench/_*.py
+bench/_*.kicad_pcb
+bench/out/
+bench/perf/out/

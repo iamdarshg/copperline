@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unified router performance report</title>
+<style>
+:root{
+  --bg:#ffffff; --fg:#0f172a; --muted:#475569; --faint:#94a3b8;
+  --line:#e2e8f0; --panel:#f8fafc; --pass:#15803d; --fail:#b91c1c; --unk:#a16207;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:14px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:34px 24px 80px}
+h1{font-size:26px;margin:0 0 6px;letter-spacing:-.02em}
+h2{font-size:17px;margin:38px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:14px;margin:26px 0 8px}
+p.lede{color:var(--muted);margin:0 0 20px;max-width:80ch}
+code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+code{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+table{border-collapse:collapse;width:100%;margin:10px 0 4px;font-size:13px}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);
+  background:var(--panel);font-weight:600;white-space:nowrap}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+tr:hover td{background:#fbfdff}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0 22px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:13px 15px}
+.card .k{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.card .v{font-size:25px;font-weight:650;margin-top:3px;font-variant-numeric:tabular-nums}
+.pass{color:var(--pass)}.fail{color:var(--fail)}.unk{color:var(--unk)}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;
+  font-weight:650;border:1px solid currentColor;white-space:nowrap}
+.bar{position:relative;height:16px;background:#eef2f7;border-radius:4px;overflow:hidden;
+  min-width:180px;display:flex}
+.bar span{display:block;height:100%}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0 0;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;
+  vertical-align:-1px}
+.note{background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:11px 14px;
+  font-size:12.5px;color:#78350f;margin:14px 0}
+footer{margin-top:44px;padding-top:14px;border-top:1px solid var(--line);
+  color:var(--faint);font-size:12px}
+@media (prefers-reduced-motion:no-preference){tr{transition:background .12s ease}}
+
+</style></head><body><main>
+<h1>Unified router performance report</h1>
+<p class="lede">Every run the tools could find under <code>bench/out/</code> and <code>bench/perf/out/</code>, ranked slowest first. Generated from files already on disk — no router process was started for this page. Stage numbers are the router's own <code>--time-stages</code> clocks (<b>stage-level</b>, not call stacks).</p>
+<div class="cards">
+<div class="card"><div class="k">router runs</div><div class="v">10</div></div>
+<div class="card"><div class="k">pass</div><div class="v pass">0</div></div>
+<div class="card"><div class="k">fail</div><div class="v fail">10</div></div>
+<div class="card"><div class="k">unknown</div><div class="v unk">0</div></div>
+<div class="card"><div class="k">slowest</div><div class="v">456<span class="small muted"> s</span></div></div>
+</div>
+<h2>Ranked runs</h2>
+<p class="small muted">Wall s is blank where the file on disk records no wall time — bare reports carry only the engine timer, shown in its own column (not wall time).</p>
+<table><thead><tr>
+<th class="num">#</th>
+<th>board</th>
+<th>run</th>
+<th class="num">wall s</th>
+<th class="num">engine s</th>
+<th class="num">peak RSS MB</th>
+<th class="num">exit</th>
+<th>tasks</th>
+<th>terminals</th>
+<th>verifier</th>
+<th>status</th>
+<th class="num">epochs</th>
+<th>outcome</th>
+<th>stage budget</th>
+</tr></thead><tbody>
+<tr>
+<td class="num">1</td>
+<td class="mono">drone-arm-main</td>
+<td class="mono small">padfix-20261127-230120</td>
+<td class="num">456.4</td>
+<td class="num">449.2</td>
+<td class="num">552.0</td>
+<td class="num">5</td>
+<td class="num">48/143</td>
+<td class="num">583/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">14</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><span class="muted small">no stage data</span></td>
+</tr>
+<tr>
+<td class="num">2</td>
+<td class="mono">drone-arm-main</td>
+<td class="mono small">mb400-20261127-220553</td>
+<td class="num">438.3</td>
+<td class="num">428.9</td>
+<td class="num">663.0</td>
+<td class="num">5</td>
+<td class="num">48/143</td>
+<td class="num">583/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">14</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><span class="muted small">no stage data</span></td>
+</tr>
+<tr>
+<td class="num">3</td>
+<td class="mono">drone-arm-main</td>
+<td class="mono small">perfsmoke-20261128-002948</td>
+<td class="num">143.8</td>
+<td class="num">139.5</td>
+<td class="num">42.7</td>
+<td class="num">5</td>
+<td class="num">0/176</td>
+<td class="num">496/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">0</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:98.705%;background:#c2410c" title="escape: 139337.4 ms (98.70%)"></span><span style="width:0.098%;background:#a16207" title="taskgen: 138.6 ms (0.10%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.007%;background:#0e7490" title="tuning: 10.5 ms (0.01%)"></span><span style="width:0.000%;background:#9333ea" title="attribution: 0.7 ms (0.00%)"></span><span style="width:1.185%;background:#b45309" title="verify: 1672.2 ms (1.18%)"></span><span style="width:0.001%;background:#166534" title="optimizer: 1.2 ms (0.00%)"></span><span style="width:0.004%;background:#475569" title="hash: 5.1 ms (0.00%)"></span></div><div class="small muted">escape 99% · verify 1% · taskgen 0%</div></td>
+</tr>
+<tr>
+<td class="num">4</td>
+<td class="mono">cap256_k12</td>
+<td class="mono small">capsweep/cap256_k12</td>
+<td class="num">—</td>
+<td class="num">432.3</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">60/143</td>
+<td class="num">596/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">23</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:7.267%;background:#c2410c" title="escape: 31470.4 ms (7.27%)"></span><span style="width:0.028%;background:#a16207" title="taskgen: 123.3 ms (0.03%)"></span><span style="width:10.076%;background:#4d7c0f" title="batch: 43636.7 ms (10.08%)"></span><span style="width:69.161%;background:#0f766e" title="workers: 299517.8 ms (69.16%)"></span><span style="width:13.247%;background:#7e22ce" title="arbiter: 57371.3 ms (13.25%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#0e7490" title="tuning: 0.0 ms (0.00%)"></span><span style="width:0.001%;background:#9333ea" title="attribution: 2.2 ms (0.00%)"></span><span style="width:0.220%;background:#b45309" title="verify: 952.9 ms (0.22%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 0.3 ms (0.00%)"></span></div><div class="small muted">workers 69% · arbiter 13% · batch 10%</div></td>
+</tr>
+<tr>
+<td class="num">5</td>
+<td class="mono">cap512_k24</td>
+<td class="mono small">capsweep/cap512_k24</td>
+<td class="num">—</td>
+<td class="num">425.2</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">61/142</td>
+<td class="num">597/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">26</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:5.419%;background:#c2410c" title="escape: 23086.0 ms (5.42%)"></span><span style="width:0.023%;background:#a16207" title="taskgen: 98.1 ms (0.02%)"></span><span style="width:10.099%;background:#4d7c0f" title="batch: 43023.8 ms (10.10%)"></span><span style="width:73.619%;background:#0f766e" title="workers: 313629.7 ms (73.62%)"></span><span style="width:10.614%;background:#7e22ce" title="arbiter: 45216.5 ms (10.61%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.001%;background:#0e7490" title="tuning: 2.4 ms (0.00%)"></span><span style="width:0.001%;background:#9333ea" title="attribution: 2.9 ms (0.00%)"></span><span style="width:0.225%;background:#b45309" title="verify: 957.5 ms (0.22%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 0.3 ms (0.00%)"></span></div><div class="small muted">workers 74% · arbiter 11% · batch 10%</div></td>
+</tr>
+<tr>
+<td class="num">6</td>
+<td class="mono">main</td>
+<td class="mono small">perf1/main</td>
+<td class="num">—</td>
+<td class="num">448.6</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">55/140</td>
+<td class="num">593/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">19</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:6.597%;background:#c2410c" title="escape: 29648.7 ms (6.60%)"></span><span style="width:0.021%;background:#a16207" title="taskgen: 92.7 ms (0.02%)"></span><span style="width:6.776%;background:#4d7c0f" title="batch: 30456.1 ms (6.78%)"></span><span style="width:77.672%;background:#0f766e" title="workers: 349089.1 ms (77.67%)"></span><span style="width:8.706%;background:#7e22ce" title="arbiter: 39127.5 ms (8.71%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.002%;background:#0e7490" title="tuning: 8.5 ms (0.00%)"></span><span style="width:0.000%;background:#9333ea" title="attribution: 0.8 ms (0.00%)"></span><span style="width:0.226%;background:#b45309" title="verify: 1016.0 ms (0.23%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 0.5 ms (0.00%)"></span></div><div class="small muted">workers 78% · arbiter 9% · batch 7%</div></td>
+</tr>
+<tr>
+<td class="num">7</td>
+<td class="mono">main</td>
+<td class="mono small">relax1/main</td>
+<td class="num">—</td>
+<td class="num">439.6</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">34/149</td>
+<td class="num">560/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">8</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:5.994%;background:#c2410c" title="escape: 26395.9 ms (5.99%)"></span><span style="width:0.036%;background:#a16207" title="taskgen: 158.3 ms (0.04%)"></span><span style="width:3.563%;background:#4d7c0f" title="batch: 15688.3 ms (3.56%)"></span><span style="width:85.759%;background:#0f766e" title="workers: 377654.6 ms (85.76%)"></span><span style="width:4.441%;background:#7e22ce" title="arbiter: 19555.9 ms (4.44%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.004%;background:#0e7490" title="tuning: 19.3 ms (0.00%)"></span><span style="width:0.000%;background:#9333ea" title="attribution: 0.4 ms (0.00%)"></span><span style="width:0.203%;background:#b45309" title="verify: 893.3 ms (0.20%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 1.2 ms (0.00%)"></span></div><div class="small muted">workers 86% · escape 6% · arbiter 4%</div></td>
+</tr>
+<tr>
+<td class="num">8</td>
+<td class="mono">main</td>
+<td class="mono small">relax2/main</td>
+<td class="num">—</td>
+<td class="num">427.5</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">46/145</td>
+<td class="num">576/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">17</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:6.754%;background:#c2410c" title="escape: 28910.6 ms (6.75%)"></span><span style="width:0.026%;background:#a16207" title="taskgen: 113.1 ms (0.03%)"></span><span style="width:7.465%;background:#4d7c0f" title="batch: 31953.4 ms (7.46%)"></span><span style="width:77.445%;background:#0f766e" title="workers: 331507.5 ms (77.45%)"></span><span style="width:8.112%;background:#7e22ce" title="arbiter: 34724.4 ms (8.11%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#0e7490" title="tuning: 1.8 ms (0.00%)"></span><span style="width:0.000%;background:#9333ea" title="attribution: 1.0 ms (0.00%)"></span><span style="width:0.197%;background:#b45309" title="verify: 842.6 ms (0.20%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 0.3 ms (0.00%)"></span></div><div class="small muted">workers 77% · arbiter 8% · batch 7%</div></td>
+</tr>
+<tr>
+<td class="num">9</td>
+<td class="mono">rss2</td>
+<td class="mono small">rss2</td>
+<td class="num">—</td>
+<td class="num">91.8</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">21/150</td>
+<td class="num">547/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">4</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:89.619%;background:#c2410c" title="escape: 147327.0 ms (89.62%)"></span><span style="width:0.108%;background:#a16207" title="taskgen: 177.9 ms (0.11%)"></span><span style="width:1.896%;background:#4d7c0f" title="batch: 3116.6 ms (1.90%)"></span><span style="width:4.088%;background:#0f766e" title="workers: 6720.5 ms (4.09%)"></span><span style="width:3.365%;background:#7e22ce" title="arbiter: 5532.1 ms (3.37%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.001%;background:#0e7490" title="tuning: 2.2 ms (0.00%)"></span><span style="width:0.000%;background:#9333ea" title="attribution: 0.3 ms (0.00%)"></span><span style="width:0.922%;background:#b45309" title="verify: 1515.1 ms (0.92%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 0.3 ms (0.00%)"></span></div><div class="small muted">escape 90% · workers 4% · arbiter 3%</div></td>
+</tr>
+<tr>
+<td class="num">10</td>
+<td class="mono">stages-main</td>
+<td class="mono small">stages-main</td>
+<td class="num">—</td>
+<td class="num">162.9</td>
+<td class="num">—</td>
+<td class="num">—</td>
+<td class="num">7/155</td>
+<td class="num">525/679</td>
+<td class="num">false</td>
+<td class="mono small">VIOLATION</td>
+<td class="num">1</td>
+<td><span class="pill fail">FAIL</span></td>
+<td><div class="bar"><span style="width:89.619%;background:#c2410c" title="escape: 147327.0 ms (89.62%)"></span><span style="width:0.108%;background:#a16207" title="taskgen: 177.9 ms (0.11%)"></span><span style="width:1.896%;background:#4d7c0f" title="batch: 3116.6 ms (1.90%)"></span><span style="width:4.088%;background:#0f766e" title="workers: 6720.5 ms (4.09%)"></span><span style="width:3.365%;background:#7e22ce" title="arbiter: 5532.1 ms (3.37%)"></span><span style="width:0.000%;background:#b91c1c" title="recovery: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#1d4ed8" title="materialize: 0.0 ms (0.00%)"></span><span style="width:0.001%;background:#0e7490" title="tuning: 2.2 ms (0.00%)"></span><span style="width:0.000%;background:#9333ea" title="attribution: 0.3 ms (0.00%)"></span><span style="width:0.922%;background:#b45309" title="verify: 1515.1 ms (0.92%)"></span><span style="width:0.000%;background:#166534" title="optimizer: 0.0 ms (0.00%)"></span><span style="width:0.000%;background:#475569" title="hash: 0.3 ms (0.00%)"></span></div><div class="small muted">escape 90% · workers 4% · arbiter 3%</div></td>
+</tr>
+</tbody></table>
+<h3>Sampler self-tests</h3>
+<p class="small muted">Synthetic CPU-burner runs used to validate the profiler itself. They are <b>not</b> router runs, so they are excluded from the ranking and the scoreboard.</p>
+<table><thead><tr><th>run</th><th class='num'>wall s</th><th class='num'>peak RSS MB</th><th class='num'>exit</th></tr></thead><tbody>
+<tr><td class="mono small">selftest-20261128-001635</td><td class="num">6.8</td><td class="num">103.3</td><td class="num">0</td></tr>
+<tr><td class="mono small">selftest-20261128-000542</td><td class="num">5.9</td><td class="num">120.7</td><td class="num">0</td></tr>
+<tr><td class="mono small">selftest-20261128-002844</td><td class="num">5.3</td><td class="num">103.5</td><td class="num">0</td></tr>
+</tbody></table>
+<div class="legend"><span><b>stage colours:</b></span>
+<span><i style="background:#c2410c"></i>escape</span>
+<span><i style="background:#a16207"></i>taskgen</span>
+<span><i style="background:#4d7c0f"></i>batch</span>
+<span><i style="background:#0f766e"></i>workers</span>
+<span><i style="background:#7e22ce"></i>arbiter</span>
+<span><i style="background:#b91c1c"></i>recovery</span>
+<span><i style="background:#1d4ed8"></i>materialize</span>
+<span><i style="background:#0e7490"></i>tuning</span>
+<span><i style="background:#9333ea"></i>attribution</span>
+<span><i style="background:#b45309"></i>verify</span>
+<span><i style="background:#166534"></i>optimizer</span>
+<span><i style="background:#475569"></i>hash</span>
+</div>
+<h2>Stage budget per board</h2>
+<p class="small muted">Wall stages only. Percentages are of that run's summed wall stages, so they answer “where did the seconds go”. Thread-summed counters are shown separately and are never added to wall time.</p>
+<h3><span class="mono">drone-arm-main</span> <span class="pill fail">FAIL</span> <span class="muted small">— padfix-20261127-230120</span></h3>
+<p class="small muted">wall 456.4 s · peak RSS 552 MB · exit 5 · tasks 48/143 · terminals 583/679 · epochs 14 · status VIOLATION · engine 449.2 s</p>
+<div class="note">No stage timings for this run. `bench/run.ps1` does not pass `--time-stages`, so the router emitted no stage clocks. Re-run through the sampler to get them: `pwsh bench/perf/sample.ps1 -Board drone-arm-main`</div>
+<h3><span class="mono">drone-arm-main</span> <span class="pill fail">FAIL</span> <span class="muted small">— mb400-20261127-220553</span></h3>
+<p class="small muted">wall 438.3 s · peak RSS 663 MB · exit 5 · tasks 48/143 · terminals 583/679 · epochs 14 · status VIOLATION · engine 428.9 s</p>
+<div class="note">No stage timings for this run. `bench/run.ps1` does not pass `--time-stages`, so the router emitted no stage clocks. Re-run through the sampler to get them: `pwsh bench/perf/sample.ps1 -Board drone-arm-main`</div>
+<h3><span class="mono">drone-arm-main</span> <span class="pill fail">FAIL</span> <span class="muted small">— perfsmoke-20261128-002948</span></h3>
+<p class="small muted">wall 143.8 s · peak RSS 43 MB · exit 5 · tasks 0/176 · terminals 496/679 · epochs 0 · status VIOLATION · engine 139.5 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">139,337.4</td><td class="num">98.70</td><td><div class="bar" style="min-width:120px"><span style="width:98.705%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">138.6</td><td class="num">0.10</td><td><div class="bar" style="min-width:120px"><span style="width:0.098%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">10.5</td><td class="num">0.01</td><td><div class="bar" style="min-width:120px"><span style="width:0.007%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">0.7</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">1,672.2</td><td class="num">1.18</td><td><div class="bar" style="min-width:120px"><span style="width:1.185%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">1.2</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.001%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">5.1</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.004%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>141,165.6</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">40,168.4</td><td class="num">0.28×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">2,398.6</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">1,297.5</td><td class="num">0.01×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">634.9</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">480.4</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">136.6</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 882.0 ms, cli_verify 1,538.5 ms, report_json 30.0 ms, serialize_write 34.3 ms.</p>
+<h3><span class="mono">cap256_k12</span> <span class="pill fail">FAIL</span> <span class="muted small">— capsweep/cap256_k12</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 60/143 · terminals 596/679 · epochs 23 · status VIOLATION · engine 432.3 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">31,470.4</td><td class="num">7.27</td><td><div class="bar" style="min-width:120px"><span style="width:7.267%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">123.3</td><td class="num">0.03</td><td><div class="bar" style="min-width:120px"><span style="width:0.028%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">43,636.7</td><td class="num">10.08</td><td><div class="bar" style="min-width:120px"><span style="width:10.076%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">299,517.8</td><td class="num">69.16</td><td><div class="bar" style="min-width:120px"><span style="width:69.161%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">57,371.3</td><td class="num">13.25</td><td><div class="bar" style="min-width:120px"><span style="width:13.247%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">2.2</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.001%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">952.9</td><td class="num">0.22</td><td><div class="bar" style="min-width:120px"><span style="width:0.220%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>433,075.0</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">483,751.2</td><td class="num">1.12×</td></tr>
+<tr><td class="mono">graph</td><td class="num">295,182.1</td><td class="num">0.68×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">64,800.3</td><td class="num">0.15×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">63,270.1</td><td class="num">0.15×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">50,772.1</td><td class="num">0.12×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">26,170.5</td><td class="num">0.06×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">13,886.9</td><td class="num">0.03×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">10,687.6</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">8,524.5</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">astar</td><td class="num">1,233.8</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">fill</td><td class="num">302.1</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 822.2 ms, cli_verify 1,086.1 ms, report_json 33.4 ms, serialize_write 218.9 ms.</p>
+<h3><span class="mono">cap512_k24</span> <span class="pill fail">FAIL</span> <span class="muted small">— capsweep/cap512_k24</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 61/142 · terminals 597/679 · epochs 26 · status VIOLATION · engine 425.2 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">23,086.0</td><td class="num">5.42</td><td><div class="bar" style="min-width:120px"><span style="width:5.419%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">98.1</td><td class="num">0.02</td><td><div class="bar" style="min-width:120px"><span style="width:0.023%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">43,023.8</td><td class="num">10.10</td><td><div class="bar" style="min-width:120px"><span style="width:10.099%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">313,629.7</td><td class="num">73.62</td><td><div class="bar" style="min-width:120px"><span style="width:73.619%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">45,216.5</td><td class="num">10.61</td><td><div class="bar" style="min-width:120px"><span style="width:10.614%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">2.4</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.001%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">2.9</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.001%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">957.5</td><td class="num">0.22</td><td><div class="bar" style="min-width:120px"><span style="width:0.225%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>426,017.2</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">501,869.2</td><td class="num">1.18×</td></tr>
+<tr><td class="mono">graph</td><td class="num">327,030.4</td><td class="num">0.77×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">69,132.4</td><td class="num">0.16×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">64,136.8</td><td class="num">0.15×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">58,110.2</td><td class="num">0.14×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">26,563.3</td><td class="num">0.06×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">12,329.1</td><td class="num">0.03×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">10,349.5</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">9,497.8</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">astar</td><td class="num">1,981.8</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">fill</td><td class="num">363.9</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 846.4 ms, cli_verify 1,203.5 ms, report_json 39.8 ms, serialize_write 567.2 ms.</p>
+<h3><span class="mono">main</span> <span class="pill fail">FAIL</span> <span class="muted small">— perf1/main</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 55/140 · terminals 593/679 · epochs 19 · status VIOLATION · engine 448.6 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">29,648.7</td><td class="num">6.60</td><td><div class="bar" style="min-width:120px"><span style="width:6.597%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">92.7</td><td class="num">0.02</td><td><div class="bar" style="min-width:120px"><span style="width:0.021%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">30,456.1</td><td class="num">6.78</td><td><div class="bar" style="min-width:120px"><span style="width:6.776%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">349,089.1</td><td class="num">77.67</td><td><div class="bar" style="min-width:120px"><span style="width:77.672%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">39,127.5</td><td class="num">8.71</td><td><div class="bar" style="min-width:120px"><span style="width:8.706%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">8.5</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.002%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">0.8</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">1,016.0</td><td class="num">0.23</td><td><div class="bar" style="min-width:120px"><span style="width:0.226%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">0.5</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>449,440.1</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">643,129.5</td><td class="num">1.43×</td></tr>
+<tr><td class="mono">graph</td><td class="num">479,998.3</td><td class="num">1.07×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">89,924.2</td><td class="num">0.20×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">63,896.6</td><td class="num">0.14×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">45,706.2</td><td class="num">0.10×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">23,078.3</td><td class="num">0.05×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">11,443.9</td><td class="num">0.03×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">6,178.4</td><td class="num">0.01×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">5,140.6</td><td class="num">0.01×</td></tr>
+<tr><td class="mono">astar</td><td class="num">2,053.1</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">fill</td><td class="num">289.1</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 848.5 ms, cli_verify 1,000.0 ms, report_json 54.2 ms, serialize_write 264.8 ms.</p>
+<h3><span class="mono">main</span> <span class="pill fail">FAIL</span> <span class="muted small">— relax1/main</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 34/149 · terminals 560/679 · epochs 8 · status VIOLATION · engine 439.6 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">26,395.9</td><td class="num">5.99</td><td><div class="bar" style="min-width:120px"><span style="width:5.994%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">158.3</td><td class="num">0.04</td><td><div class="bar" style="min-width:120px"><span style="width:0.036%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">15,688.3</td><td class="num">3.56</td><td><div class="bar" style="min-width:120px"><span style="width:3.563%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">377,654.6</td><td class="num">85.76</td><td><div class="bar" style="min-width:120px"><span style="width:85.759%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">19,555.9</td><td class="num">4.44</td><td><div class="bar" style="min-width:120px"><span style="width:4.441%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">19.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.004%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">0.4</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">893.3</td><td class="num">0.20</td><td><div class="bar" style="min-width:120px"><span style="width:0.203%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">1.2</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>440,367.3</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">1,229,860.7</td><td class="num">2.79×</td></tr>
+<tr><td class="mono">graph</td><td class="num">1,113,673.0</td><td class="num">2.53×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">185,946.6</td><td class="num">0.42×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">117,139.8</td><td class="num">0.27×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">43,775.9</td><td class="num">0.10×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">43,374.5</td><td class="num">0.10×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">18,460.6</td><td class="num">0.04×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">15,299.7</td><td class="num">0.03×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">10,126.4</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">astar</td><td class="num">8,670.0</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">fill</td><td class="num">663.9</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 3,029.5 ms, cli_verify 1,393.3 ms, report_json 81.4 ms, serialize_write 604.7 ms.</p>
+<h3><span class="mono">main</span> <span class="pill fail">FAIL</span> <span class="muted small">— relax2/main</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 46/145 · terminals 576/679 · epochs 17 · status VIOLATION · engine 427.5 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">28,910.6</td><td class="num">6.75</td><td><div class="bar" style="min-width:120px"><span style="width:6.754%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">113.1</td><td class="num">0.03</td><td><div class="bar" style="min-width:120px"><span style="width:0.026%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">31,953.4</td><td class="num">7.46</td><td><div class="bar" style="min-width:120px"><span style="width:7.465%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">331,507.5</td><td class="num">77.45</td><td><div class="bar" style="min-width:120px"><span style="width:77.445%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">34,724.4</td><td class="num">8.11</td><td><div class="bar" style="min-width:120px"><span style="width:8.112%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">1.8</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">1.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">842.6</td><td class="num">0.20</td><td><div class="bar" style="min-width:120px"><span style="width:0.197%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>428,054.8</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">871,459.5</td><td class="num">2.04×</td></tr>
+<tr><td class="mono">graph</td><td class="num">634,382.8</td><td class="num">1.48×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">126,588.5</td><td class="num">0.30×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">122,893.5</td><td class="num">0.29×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">70,221.7</td><td class="num">0.16×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">64,339.0</td><td class="num">0.15×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">38,501.9</td><td class="num">0.09×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">18,524.5</td><td class="num">0.04×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">15,553.1</td><td class="num">0.04×</td></tr>
+<tr><td class="mono">astar</td><td class="num">3,917.2</td><td class="num">0.01×</td></tr>
+<tr><td class="mono">fill</td><td class="num">1,159.1</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 2,748.9 ms, cli_verify 798.3 ms, report_json 32.5 ms, serialize_write 500.0 ms.</p>
+<h3><span class="mono">rss2</span> <span class="pill fail">FAIL</span> <span class="muted small">— rss2</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 21/150 · terminals 547/679 · epochs 4 · status VIOLATION · engine 91.8 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">147,327.0</td><td class="num">89.62</td><td><div class="bar" style="min-width:120px"><span style="width:89.619%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">177.9</td><td class="num">0.11</td><td><div class="bar" style="min-width:120px"><span style="width:0.108%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">3,116.6</td><td class="num">1.90</td><td><div class="bar" style="min-width:120px"><span style="width:1.896%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">6,720.5</td><td class="num">4.09</td><td><div class="bar" style="min-width:120px"><span style="width:4.088%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">5,532.1</td><td class="num">3.37</td><td><div class="bar" style="min-width:120px"><span style="width:3.365%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">2.2</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.001%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">1,515.1</td><td class="num">0.92</td><td><div class="bar" style="min-width:120px"><span style="width:0.922%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>164,392.1</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">52,959.0</td><td class="num">0.32×</td></tr>
+<tr><td class="mono">graph</td><td class="num">17,299.0</td><td class="num">0.11×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">10,585.1</td><td class="num">0.06×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">3,504.4</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">3,059.8</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">2,638.8</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">1,553.7</td><td class="num">0.01×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">771.4</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">596.2</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">astar</td><td class="num">120.6</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">fill</td><td class="num">106.4</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 757.7 ms, cli_verify 1,587.9 ms, report_json 31.8 ms, serialize_write 21.8 ms.</p>
+<h3><span class="mono">stages-main</span> <span class="pill fail">FAIL</span> <span class="muted small">— stages-main</span></h3>
+<p class="small muted">wall — s · peak RSS — MB · exit — · tasks 7/155 · terminals 525/679 · epochs 1 · status VIOLATION · engine 162.9 s</p>
+<table><thead><tr><th>stage</th><th class='num'>ms</th><th class='num'>% wall</th><th>share</th></tr></thead><tbody>
+<tr><td class="mono">escape</td><td class="num">147,327.0</td><td class="num">89.62</td><td><div class="bar" style="min-width:120px"><span style="width:89.619%;background:#c2410c"></span></div></td></tr>
+<tr><td class="mono">taskgen</td><td class="num">177.9</td><td class="num">0.11</td><td><div class="bar" style="min-width:120px"><span style="width:0.108%;background:#a16207"></span></div></td></tr>
+<tr><td class="mono">batch</td><td class="num">3,116.6</td><td class="num">1.90</td><td><div class="bar" style="min-width:120px"><span style="width:1.896%;background:#4d7c0f"></span></div></td></tr>
+<tr><td class="mono">workers</td><td class="num">6,720.5</td><td class="num">4.09</td><td><div class="bar" style="min-width:120px"><span style="width:4.088%;background:#0f766e"></span></div></td></tr>
+<tr><td class="mono">arbiter</td><td class="num">5,532.1</td><td class="num">3.37</td><td><div class="bar" style="min-width:120px"><span style="width:3.365%;background:#7e22ce"></span></div></td></tr>
+<tr><td class="mono">recovery</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#b91c1c"></span></div></td></tr>
+<tr><td class="mono">materialize</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#1d4ed8"></span></div></td></tr>
+<tr><td class="mono">tuning</td><td class="num">2.2</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.001%;background:#0e7490"></span></div></td></tr>
+<tr><td class="mono">attribution</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#9333ea"></span></div></td></tr>
+<tr><td class="mono">verify</td><td class="num">1,515.1</td><td class="num">0.92</td><td><div class="bar" style="min-width:120px"><span style="width:0.922%;background:#b45309"></span></div></td></tr>
+<tr><td class="mono">optimizer</td><td class="num">0.0</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#166534"></span></div></td></tr>
+<tr><td class="mono">hash</td><td class="num">0.3</td><td class="num">0.00</td><td><div class="bar" style="min-width:120px"><span style="width:0.000%;background:#475569"></span></div></td></tr>
+<tr><td><b>wall total</b></td><td class="num"><b>164,392.1</b></td><td class="num">100.00</td><td></td></tr>
+</tbody></table>
+<p class="small muted" style="margin-top:12px"><b>Thread-summed counters</b> — CPU-sum over worker threads; can exceed wall time and is not additive with it.</p>
+<table><thead><tr><th>counter</th><th class='num'>ms (CPU-sum)</th><th class='num'>× wall total</th></tr></thead><tbody>
+<tr><td class="mono">gb.edges</td><td class="num">52,959.0</td><td class="num">0.32×</td></tr>
+<tr><td class="mono">graph</td><td class="num">17,299.0</td><td class="num">0.11×</td></tr>
+<tr><td class="mono">guidance</td><td class="num">10,585.1</td><td class="num">0.06×</td></tr>
+<tr><td class="mono">gb.vias</td><td class="num">3,504.4</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">soft-cost</td><td class="num">3,059.8</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.nodes</td><td class="num">2,638.8</td><td class="num">0.02×</td></tr>
+<tr><td class="mono">gb.finalize</td><td class="num">1,553.7</td><td class="num">0.01×</td></tr>
+<tr><td class="mono">gb.obstacles</td><td class="num">771.4</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">gb.bases</td><td class="num">596.2</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">astar</td><td class="num">120.6</td><td class="num">0.00×</td></tr>
+<tr><td class="mono">fill</td><td class="num">106.4</td><td class="num">0.00×</td></tr>
+</tbody></table>
+<p class="small muted">CLI wrapper (outside <code>engine.run</code>): import 757.7 ms, cli_verify 1,587.9 ms, report_json 31.8 ms, serialize_write 21.8 ms.</p>
+<h2>Corpus coverage</h2>
+<table><thead><tr><th>board</th><th>group</th><th>source present</th><th class='num'>runs on disk</th></tr></thead><tbody>
+<tr><td class="mono">drone-arm-esc</td><td>real</td><td><span class="pass">yes</span></td><td class="num">0</td></tr>
+<tr><td class="mono">drone-arm-main</td><td>real</td><td><span class="pass">yes</span></td><td class="num">3</td></tr>
+<tr><td class="mono">dev-board</td><td>real</td><td><span class="fail"><b>MISSING</b></span></td><td class="num">0</td></tr>
+<tr><td class="mono">sdr-v2</td><td>real</td><td><span class="pass">yes</span></td><td class="num">0</td></tr>
+<tr><td class="mono">small-board</td><td>real</td><td><span class="pass">yes</span></td><td class="num">0</td></tr>
+</tbody></table>
+<h2>Skipped inputs</h2>
+<table><thead><tr><th>path</th><th>reason</th></tr></thead><tbody>
+<tr><td class="mono small">bench\out\an-main.json</td><td class="small muted">not a route report (schema=copperline/analyze-report/1)</td></tr>
+<tr><td class="mono small">bench\out\verify-main-fixed.json</td><td class="small muted">not a route report (schema=copperline/verify-report/1)</td></tr>
+<tr><td class="mono small">bench\out\verify-main-raw.json</td><td class="small muted">not a route report (schema=copperline/verify-report/1)</td></tr>
+</tbody></table>
+<h2>Provenance</h2>
+<table><thead><tr><th>run</th><th>kind</th><th>source</th><th>method</th></tr></thead><tbody>
+<tr><td class="mono small">padfix-20261127-230120</td><td class="small">run</td><td class="mono small">bench\out\padfix-20261127-230120\summary.json</td><td class="small muted">—</td></tr>
+<tr><td class="mono small">mb400-20261127-220553</td><td class="small">run</td><td class="mono small">bench\out\mb400-20261127-220553\summary.json</td><td class="small muted">—</td></tr>
+<tr><td class="mono small">perfsmoke-20261128-002948</td><td class="small">perf</td><td class="mono small">bench\perf\out\perfsmoke-20261128-002948\summary.json</td><td class="small muted">stage-level + sampled counters (no call stacks)</td></tr>
+<tr><td class="mono small">capsweep/cap256_k12</td><td class="small">report</td><td class="mono small">bench\out\capsweep\cap256_k12.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+<tr><td class="mono small">capsweep/cap512_k24</td><td class="small">report</td><td class="mono small">bench\out\capsweep\cap512_k24.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+<tr><td class="mono small">perf1/main</td><td class="small">report</td><td class="mono small">bench\out\perf1\main.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+<tr><td class="mono small">relax1/main</td><td class="small">report</td><td class="mono small">bench\out\relax1\main.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+<tr><td class="mono small">relax2/main</td><td class="small">report</td><td class="mono small">bench\out\relax2\main.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+<tr><td class="mono small">rss2</td><td class="small">report</td><td class="mono small">bench\out\rss2.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+<tr><td class="mono small">stages-main</td><td class="small">report</td><td class="mono small">bench\out\stages-main.json</td><td class="small muted">stage-level (--time-stages)</td></tr>
+</tbody></table>
+<footer>Self-contained page — inline CSS and SVG only, no external assets or CDN. Companion markdown: <code>UNIFIED.md</code>. Regenerate with <code>python bench/report/unified.py</code>.</footer>
+</main></body></html>

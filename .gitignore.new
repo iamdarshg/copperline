@@ -1,0 +1,5 @@
+# keep throwaway probe scripts and probe boards out of the repo
+bench/_*.py
+bench/_*.kicad_pcb
+bench/out/
+bench/perf/out/
