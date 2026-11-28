@@ -635,6 +635,7 @@ class KicadImport {
                 plane.poly = std::move(poly);
                 plane.island = zone_seq_++;
                 plane.routable = true;
+                plane.refresh_bounds();  // cache the bbox once the polygon is final
                 b.planes.push_back(std::move(plane));
                 any = true;
             }

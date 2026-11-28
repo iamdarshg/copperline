@@ -877,6 +877,7 @@ class GerberImport {
             z.poly = std::move(poly);
             z.island = plane_seq++;
             z.routable = true;
+            z.refresh_bounds();  // cache the bbox once the polygon is final
             b.planes.push_back(std::move(z));
         }
         if (b.terminals.empty() && b.traces.empty() && b.planes.empty())

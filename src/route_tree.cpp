@@ -205,6 +205,17 @@ bool nearest_plane_target(const Board& board, NetId net, Point src, LayerId src_
                           int& island_out) {
     // Eligible = same net + routable. Shortest Manhattan access wins; ties
     // prefer a same-layer (direct copper, no via) entry, then smallest id.
+    //
+    // Cost note: the exact access point needs a full scan of the pour's edges,
+    // and a real board's pours are large (drone-arm main keeps 279 islands, the
+    // biggest /GND island 17,355 vertices covering most of the board). Called
+    // once per terminal here, that scan was ~3e9 operations and serialised the
+    // whole run (one core at 95% for minutes before epoch 0). The polygon is a
+    // subset of its cached bounding box, so the bbox Manhattan gap is a LOWER
+    // bound on the true access distance: a plane whose bbox gap already exceeds
+    // the best exact distance found so far cannot win, and is skipped without
+    // touching the polygon. Exactness is preserved because the prune only fires
+    // on that strict inequality.
     bool found = false;
     Coord best_d = 0;
     int best_same = 0, best_id = 0;
@@ -214,6 +225,19 @@ bool nearest_plane_target(const Board& board, NetId net, Point src, LayerId src_
     for (const auto& z : board.planes) {
         if (z.net != net || !z.routable) continue;
         if (!board.valid_layer(z.layer)) continue;
+        if (found) {
+            const Rect* bb = z.bbox_ptr();
+            if (bb != nullptr) {
+                // Inside the box the gap is 0; outside it is the per-axis gap.
+                const Coord gx = (src.x < bb->x1) ? (bb->x1 - src.x)
+                                 : (src.x > bb->x2) ? (src.x - bb->x2) : 0;
+                const Coord gy = (src.y < bb->y1) ? (bb->y1 - src.y)
+                                 : (src.y > bb->y2) ? (src.y - bb->y2) : 0;
+                if (gx + gy > best_d) continue;
+                // Equal bound can still tie on id/same-layer preferences, so it
+                // must be evaluated to keep the documented tie-break exact.
+            }
+        }
         Point entry = plane_poly_nearest(z.poly, src);
         if (entry.x < 0 || entry.y < 0 || entry.x > board.width_nm ||
             entry.y > board.height_nm)

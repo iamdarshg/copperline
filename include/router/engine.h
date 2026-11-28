@@ -152,6 +152,11 @@ struct EscapeStageInfo {
     // Per-terminal infeasibility reasons for unresolved pads, parallel to
     // unresolved_terminals.
     std::vector<std::string> unresolved_reasons;
+    // True when escape's reserved slice of the wall clock ran out. The partial
+    // result is still legal committed geometry and routing continues from it,
+    // so this is a reported degradation, not a run failure.
+    bool timed_out = false;
+    std::vector<std::string> blockers;
     JsonValue to_json() const;
 };
 

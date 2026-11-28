@@ -95,6 +95,12 @@ struct Obstacle {
     // Issue #16: foreign planes keep exact polygon geometry (raw is the
     // bbox, used only for corridor pre-checks); legality uses the polygon.
     const std::vector<Point>* poly = nullptr;
+    // Edge grid over `poly`. Required for real boards: the largest pour here
+    // has ~17k vertices and covers most of the board, so its bbox never prunes
+    // and the exact predicate used to walk every edge on every probe (measured:
+    // 85M edge evaluations per run, 643 s of the 453 s wall). The grid visits
+    // only the edges near the query; the predicate stays exact.
+    const PlaneIndex* poly_index = nullptr;
     // Issue #1: traces are first-class Segment+width obstacles. raw stays
     // the copper bbox (trace bounds expanded by floor(trace_width/2)) for
     // broadphase/index filing; exact legality uses the centerline segment
@@ -133,6 +139,15 @@ bool seg_legal_vs(const Segment& s, const Obstacle& o) {
     if (o.poly) {
         // Issue #16: exact centerline distance to the pour polygon, not its
         // bbox, so legal corridors beside plane corners survive.
+        //
+        // The edge grid matters here: a board-covering pour never prunes on
+        // its bbox, and walking its ~17k edges per probe dominated the run.
+        if (o.poly_index != nullptr) {
+            if (!plane_index_seg_far(*o.poly_index, *o.poly, s, o.dist_min_nm)) {
+                return false;
+            }
+            return true;
+        }
         d2 = plane_seg_poly_dist2(s, *o.poly);
     } else {
         d2 = seg_rect_dist2(s, o.raw);
@@ -417,10 +432,12 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
                       committed.traces.size() + committed.vias.size());
     auto push_obstacle = [&](Rect raw, LayerId layer, Coord dist_min, NetId onet,
                              std::string kind, std::string desc,
-                             const std::vector<Point>* poly = nullptr) {
+                             const std::vector<Point>* poly = nullptr,
+                             const PlaneIndex* poly_index = nullptr) {
         if (raw.x2 < raw.x1 || raw.y2 < raw.y1) return;
-        obstacles.push_back(
-            {raw, layer, dist_min, onet, std::move(kind), std::move(desc), poly});
+        Obstacle o{raw, layer, dist_min, onet, std::move(kind), std::move(desc), poly,
+                   poly_index};
+        obstacles.push_back(std::move(o));
     };
     for (const auto& ko : committed.keepouts) {
         // Per-kind enforcement: only keepouts that forbid wires are graph
@@ -482,7 +499,8 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         const NetInfo* on = committed.find_net(z.net);
         std::string nm = on ? on->name : "?";
         push_obstacle(z.bounds(), z.layer, clearance_to(z.net, z.layer) + half_w, z.net,
-                      "plane", "plane:net=" + nm + "#" + std::to_string(z.id), &z.poly);
+                      "plane", "plane:net=" + nm + "#" + std::to_string(z.id), &z.poly,
+                      z.index_ptr());
     }
     g.stats_.obstacle_count = static_cast<int>(obstacles.size());
 

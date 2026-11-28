@@ -61,6 +61,16 @@ inline Board local_escape_board(const Board& work, const Rect& window) {
     for (const auto& k : work.keepouts) {
         if (k.rect.intersects(window)) local.keepouts.push_back(k);
     }
+    // Pours are copper: the local window must carry them or the fallback search
+    // routes straight through foreign plane copper that the full-board check
+    // (escape_candidate_legal) then rejects -- wasted work at best, and before
+    // this was here the windowed search had no plane obstacles at all. Clipped
+    // to the window so the local board stays cheap: only islands that reach the
+    // window matter, and they keep their exact polygon (the predicates use
+    // exact polygon distance, never the bbox).
+    for (const auto& z : work.planes) {
+        if (z.bounds().intersects(window)) local.planes.push_back(z);
+    }
     return local;
 }
 
@@ -570,6 +580,13 @@ bool direct_seg_legal(const Board& work, const RuleResolver& resolver,
         __int128 rhs = (__int128)2 * need + 2 * half_w;
         if ((__int128)4 * seg_rect_dist2(s, via_rect) < rhs * rhs) return false;
     }
+    for (const auto& z : work.planes) {
+        if (z.net == net || z.layer != layer) continue;
+        std::string cs;
+        Coord need = resolver.requiredClearance(net, z.net, layer, ctx, &cs);
+        if (!plane_seg_provably_far(s, z.poly, need + half_w, z.bbox_ptr(), z.index_ptr()))
+            return false;
+    }
     return true;
 }
 
@@ -718,6 +735,16 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
             __int128 rhs = (__int128)2 * need + 2 * half_w;
             if ((__int128)4 * seg_rect_dist2(s, via_rect) < rhs * rhs) return false;
         }
+        // Foreign pours are copper too. Without this the escape gate accepts a
+        // stub that runs straight through a GND/VCC plane: the full-board
+        // verifier then rejects the commit, or worse, the same net stitches.
+        for (const auto& z : work.planes) {
+            if (z.net == net || z.layer != layer) continue;
+            std::string cs;
+            Coord need = resolver.requiredClearance(net, z.net, layer, ctx, &cs);
+            if (!plane_seg_provably_far(s, z.poly, need + half_w, z.bbox_ptr(), z.index_ptr()))
+                return false;
+        }
         return true;
     };
     for (const auto& t : c.traces) {
@@ -746,6 +773,15 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
             Coord need = resolver.requiredClearance(net, o.net, o.layer, ctx, &cs);
             __int128 rhs = (__int128)2 * need + o.width_nm;
             if ((__int128)4 * seg_rect_dist2(o.segment(), via_rect) < rhs * rhs) return false;
+        }
+        for (const auto& z : work.planes) {
+            if (z.net == net || z.layer < lo || z.layer > hi) continue;
+            std::string cs;
+            Coord need = resolver.requiredClearance(net, z.net, z.layer, ctx, &cs);
+            // A via barrel is a disc, not its bounding square: use the disc form
+            // so a legal barrel is not rejected by its own bbox corner.
+            if (!plane_via_provably_far(v.pos, v.outer_d_nm, z.poly, need, z.bbox_ptr(), z.index_ptr()))
+                return false;
         }
     }
     return true;

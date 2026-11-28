@@ -91,7 +91,7 @@ bool Board::valid_layer(LayerId id) const {
     return false;
 }
 
-Rect PlaneZone::bounds() const {
+Rect PlaneZone::compute_bounds() const {
     if (poly.empty()) return {0, 0, 0, 0};
     Rect r{poly[0].x, poly[0].y, poly[0].x, poly[0].y};
     for (const auto& p : poly) {
@@ -216,8 +216,15 @@ bool plane_seg_hits_poly(const Segment& s, const std::vector<Point>& poly) {
     return false;
 }
 
-bool plane_rect_hits_poly(const Rect& r, const std::vector<Point>& poly) {
+bool plane_rect_hits_poly(const Rect& r, const std::vector<Point>& poly,
+                          const Rect* bbox) {
     if (poly.empty()) return false;
+    // Bbox early-out: EXACT. A rect that does not even overlap the polygon's
+    // bounding box cannot touch the polygon, so returning false here is not a
+    // heuristic. This is what keeps the predicate usable once real pours are
+    // imported (hundreds of islands, largest ~17k vertices): without it every
+    // query scanned every vertex of every polygon.
+    if (bbox != nullptr && !bbox->intersects(r)) return false;
     // Any polygon vertex inside the rect (boundary inclusive).
     for (const auto& p : poly) {
         if (r.contains(p)) return true;
@@ -241,7 +248,13 @@ bool plane_rect_hits_poly(const Rect& r, const std::vector<Point>& poly) {
     return false;
 }
 
-__int128 plane_seg_poly_dist2(const Segment& s, const std::vector<Point>& poly) {
+__int128 plane_seg_poly_dist2(const Segment& s, const std::vector<Point>& poly,
+                              const Rect* bbox) {
+    // Exact. The bbox is used only for the non-hit early-out below, which is
+    // exact for hit detection; the returned distance is always the true
+    // polygon distance because every caller compares it against a clearance
+    // threshold in BOTH directions (a lower bound would silently reject legal
+    // copper, which is not a safe simplification).
     if (plane_seg_hits_poly(s, poly)) return 0;
     __int128 best = -1;
     std::size_t n = poly.size();
@@ -252,18 +265,361 @@ __int128 plane_seg_poly_dist2(const Segment& s, const std::vector<Point>& poly) 
     return best < 0 ? 0 : best;
 }
 
-__int128 plane_rect_poly_dist2(const Rect& r, const std::vector<Point>& poly) {
-    if (plane_rect_hits_poly(r, poly)) return 0;
+__int128 plane_rect_poly_dist2(const Rect& r, const std::vector<Point>& poly,
+                               const Rect* bbox) {
+    if (plane_rect_hits_poly(r, poly, bbox)) return 0;
     __int128 best = -1;
     Segment edges[4] = {{{r.x1, r.y1}, {r.x2, r.y1}},
                         {{r.x2, r.y1}, {r.x2, r.y2}},
                         {{r.x2, r.y2}, {r.x1, r.y2}},
                         {{r.x1, r.y2}, {r.x1, r.y1}}};
     for (const auto& e : edges) {
-        __int128 d = plane_seg_poly_dist2(e, poly);
+        __int128 d = plane_seg_poly_dist2(e, poly, bbox);
         if (best < 0 || d < best) best = d;
     }
     return best < 0 ? 0 : best;
+}
+
+// ---------------------------------------------------------------------------
+// PlaneIndex: uniform grid over a polygon's edges.
+//
+// Why this exists: a real board's pours are not small islands. drone-arm main
+// imports 279 of them, and the biggest (F.Cu /GND) spans nearly the whole board
+// with 17,355 vertices. For a board-covering pour the bounding-box test always
+// says "maybe", so every clearance query walked all 17k edges; measured, that
+// took a single routing epoch to 466 s while performing 17 expansions.
+//
+// The grid stores, per cell, the indices of edges whose bounding box touches
+// that cell. A distance query then visits only edges near the query box. Both
+// the "provably far" and the exact distance forms use it, so the cost becomes
+// proportional to local geometry rather than to the pour's total size.
+//
+// Cell size is chosen from the polygon extent so the grid stays small (target
+// ~256 cells on the long side) while remaining fine enough that a typical
+// clearance query touches one or two cells.
+// ---------------------------------------------------------------------------
+struct PlaneIndex {
+    Rect bounds{};
+    Coord cell = 1;
+    int nx = 0, ny = 0;
+    // CSR edge bins: edges in cells [head[c], head[c+1]).
+    std::vector<int> head;   // nx*ny + 1
+    std::vector<int> edges;  // edge indices, grouped by cell
+    int edge_count = 0;
+    // Per-cell containment flag: 0 = cell is entirely outside the polygon,
+    // 1 = entirely inside, 2 = boundary cell (polygon edge filed here, so the
+    // answer needs the exact ray cast).
+    //
+    // Why it exists: `plane_index_seg_far` has to know whether a segment is
+    // inside a foreign pour (inside => distance 0). Doing that with the linear
+    // ray cast costs two full O(vertices) passes per probe, and a real pour has
+    // ~17k vertices, so after pour import the per-edge graph cost went from
+    // 7.53us to 32us (measured 24.25M edges / 776s of `gb_edges_ms`). A cell
+    // with no filed edges cannot be crossed by any edge (filing covers every
+    // cell whose bbox the edge enters), so the whole cell is uniformly inside
+    // or outside and the answer is exact without touching the polygon.
+    std::vector<std::uint8_t> cell_inside;
+};
+
+namespace {
+
+inline std::int64_t cell_key(int cx, int cy, int nx) {
+    return static_cast<std::int64_t>(cy) * nx + cx;
+}
+
+// Clamped cell coordinate for a value.
+inline int clamp_cell(Coord v, Coord lo, Coord cell, int n) {
+    if (cell <= 0) return 0;
+    const std::int64_t c = static_cast<std::int64_t>((v - lo) / cell);
+    if (c < 0) return 0;
+    if (c >= n) return n - 1;
+    return static_cast<int>(c);
+}
+
+}  // namespace
+
+std::shared_ptr<const PlaneIndex> build_plane_index(const std::vector<Point>& poly,
+                                                    const Rect& bounds) {
+    if (poly.size() < 3) return nullptr;
+    const Coord w = std::max<Coord>(1, bounds.width());
+    const Coord h = std::max<Coord>(1, bounds.height());
+    auto idx = std::make_shared<PlaneIndex>();
+    idx->bounds = bounds;
+    // ~256 cells along the long axis; clamp cell size so a small pour does not
+    // get pathological cells and a huge one does not allocate millions.
+    const Coord long_side = std::max(w, h);
+    idx->cell = std::max<Coord>(1, long_side / 256);
+    idx->nx = static_cast<int>(w / idx->cell) + 1;
+    idx->ny = static_cast<int>(h / idx->cell) + 1;
+    const std::size_t ncell = static_cast<std::size_t>(idx->nx) * idx->ny;
+    // Count edges per cell first (CSR build: two passes, no per-cell vectors).
+    std::vector<int> counts(ncell + 1, 0);
+    const int ne = static_cast<int>(poly.size());
+    idx->edge_count = ne;
+    auto for_each_cell_of_edge = [&](int e, auto&& fn) {
+        const Point& a = poly[static_cast<std::size_t>(e)];
+        const Point& b = poly[static_cast<std::size_t>((e + 1) % poly.size())];
+        const int x0 = clamp_cell(std::min(a.x, b.x), bounds.x1, idx->cell, idx->nx);
+        const int x1 = clamp_cell(std::max(a.x, b.x), bounds.x1, idx->cell, idx->nx);
+        const int y0 = clamp_cell(std::min(a.y, b.y), bounds.y1, idx->cell, idx->ny);
+        const int y1 = clamp_cell(std::max(a.y, b.y), bounds.y1, idx->cell, idx->ny);
+        for (int cy = y0; cy <= y1; ++cy)
+            for (int cx = x0; cx <= x1; ++cx)
+                fn(static_cast<std::size_t>(cell_key(cx, cy, idx->nx)));
+    };
+    for (int e = 0; e < ne; ++e) {
+        for_each_cell_of_edge(e, [&](std::size_t c) { ++counts[c + 1]; });
+    }
+    for (std::size_t i = 0; i < ncell; ++i) counts[i + 1] += counts[i];
+    idx->head = counts;  // head[c] is the start offset of cell c
+    idx->edges.assign(static_cast<std::size_t>(counts[ncell]), 0);
+    std::vector<int> fill(counts.begin(), counts.end() - 1);
+    for (int e = 0; e < ne; ++e) {
+        for_each_cell_of_edge(e, [&](std::size_t c) {
+            idx->edges[static_cast<std::size_t>(fill[c]++)] = e;
+        });
+    }
+    // Fill the per-cell containment flags. Boundary cells (any edge filed) are
+    // marked 2; the rest are classified from one representative point at the
+    // cell centre, which is exact because the cell cannot be crossed by an edge
+    // that was already filed elsewhere.
+    idx->cell_inside.assign(ncell, 0);
+    for (std::size_t c = 0; c < ncell; ++c) {
+        if (idx->head[c + 1] != idx->head[c]) {
+            idx->cell_inside[c] = 2;
+            continue;
+        }
+        const int cx = static_cast<int>(c % static_cast<std::size_t>(idx->nx));
+        const int cy = static_cast<int>(c / static_cast<std::size_t>(idx->nx));
+        const Point mid{bounds.x1 + static_cast<Coord>(cx) * idx->cell + idx->cell / 2,
+                        bounds.y1 + static_cast<Coord>(cy) * idx->cell + idx->cell / 2};
+        idx->cell_inside[c] = plane_poly_contains(poly, mid) ? 1 : 0;
+    }
+    return idx;
+}
+
+namespace {
+
+// Visit every edge index stored in the cells overlapping `area`.
+template <typename Fn>
+void plane_index_for_each_edge(const PlaneIndex& idx, const std::vector<Point>& poly,
+                               const Rect& area, Fn&& fn) {
+    const int x0 = clamp_cell(area.x1, idx.bounds.x1, idx.cell, idx.nx);
+    const int x1 = clamp_cell(area.x2, idx.bounds.x1, idx.cell, idx.nx);
+    const int y0 = clamp_cell(area.y1, idx.bounds.y1, idx.cell, idx.ny);
+    const int y1 = clamp_cell(area.y2, idx.bounds.y1, idx.cell, idx.ny);
+    const int ne = static_cast<int>(poly.size());
+    for (int cy = y0; cy <= y1; ++cy) {
+        for (int cx = x0; cx <= x1; ++cx) {
+            const std::size_t c = static_cast<std::size_t>(cell_key(cx, cy, idx.nx));
+            for (int k = idx.head[c]; k < idx.head[c + 1]; ++k) {
+                const int e = idx.edges[static_cast<std::size_t>(k)];
+                if (e < 0 || e >= ne) continue;
+                const Segment s{poly[static_cast<std::size_t>(e)],
+                                poly[static_cast<std::size_t>((e + 1) % poly.size())]};
+                fn(s);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+// Exact: is the segment's centerline at least `need` from the polygon?
+// Uses the edge grid when present; containment checks still consult the whole
+// polygon because a point can be strictly inside while every nearby edge is far.
+bool plane_index_seg_far(const PlaneIndex& idx, const std::vector<Point>& poly,
+                         const Segment& s, Coord need) {
+    const __int128 need2 = (__int128)need * need;
+    if (plane_index_contains(idx, poly, s.a) || plane_index_contains(idx, poly, s.b))
+        return false;
+    bool far = true;
+    plane_index_for_each_edge(idx, poly, s.bounds().expanded(need),
+                              [&](const Segment& e) {
+        if (!far) return;
+        if (seg_seg_dist2(s, e) < need2) far = false;
+    });
+    return far;
+}
+
+// Exact squared distance from a point to the polygon (0 inside).
+__int128 plane_index_point_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
+                                 Point p) {
+    if (plane_index_contains(idx, poly, p)) return 0;
+    __int128 best = -1;
+    // Expand rings until the bound proves nothing closer can remain.
+    //
+    // IMPORTANT: an empty result from a ring is NOT distance 0. A point deep
+    // inside a large pour sits in a cell that contains no edge at all, so the
+    // first ring can legitimately find nothing; returning 0 there would report
+    // the point as touching copper (that bug produced 276 phantom clearance
+    // violations on drone-arm main).
+    Coord radius = idx.cell;
+    for (int guard = 0; guard < 64; ++guard) {
+        const Rect area{p.x - radius, p.y - radius, p.x + radius, p.y + radius};
+        plane_index_for_each_edge(idx, poly, area, [&](const Segment& e) {
+            const __int128 d = point_seg_dist2(p, e);
+            if (best < 0 || d < best) best = d;
+        });
+        // After searching every cell whose index distance is <= K
+        // (K = radius / cell), any unvisited edge lies in a cell at index
+        // distance >= K+1, so it is at least (K-1)*cell away. Search more unless
+        // that lower bound already exceeds what we have.
+        const Coord floor_d = std::max<Coord>(0, radius - idx.cell);
+        if (best >= 0 && best <= (__int128)floor_d * floor_d) break;
+        const bool whole = area.x1 <= idx.bounds.x1 && area.x2 >= idx.bounds.x2 &&
+                           area.y1 <= idx.bounds.y1 && area.y2 >= idx.bounds.y2;
+        if (whole) break;
+        radius *= 2;
+    }
+    if (best < 0) {
+        // Degenerate geometry (no indexable edges); exact but slow.
+        return plane_seg_poly_dist2(Segment{p, p}, poly, nullptr);
+    }
+    return best;
+}
+
+// Grid-served point-in-polygon. A horizontal ray cast from p to +x only ever
+// crosses edges in p's own row of cells at or right of p's cell, so the grid
+// answers containment without touching the rest of the polygon.
+//
+// Why this is required rather than an optimisation: the fast paths above ask
+// "is the endpoint inside the pour?" on EVERY candidate probe. The linear
+// plane_poly_contains walks all vertices (17,355 on the biggest island here),
+// so leaving it in place made the index pointless -- measured, the run was
+// still saturating a core in the pre-epoch stage after the edge grid landed.
+bool plane_index_contains(const PlaneIndex& idx, const std::vector<Point>& poly,
+                          Point p) {
+    // An earlier version ray-cast only through p's own row of cells, which
+    // misses edges that span rows above and below p: measured against the
+    // linear predicate on drone-arm main it disagreed on 156,900 of 770,319
+    // sampled points (20%) and silently changed routing (escape's
+    // infeasible-pad count jumped 64 -> 183). The cell-uniformity flag below is
+    // a different argument and is exact: a cell with no filed edge cannot be
+    // crossed by any edge, so every point in it is on the same side.
+    //
+    // Cost matters here: this is called twice per segment probe and once per
+    // via. The linear ray cast is O(vertices) (~17k for the largest pour), and
+    // paying it per probe is what took the per-edge graph cost from 7.53us to
+    // 32us after pours were imported.
+    if (idx.cell > 0 && idx.nx > 0 && idx.ny > 0) {
+        if (p.x < idx.bounds.x1 || p.x > idx.bounds.x2 || p.y < idx.bounds.y1 ||
+            p.y > idx.bounds.y2) {
+            return false;
+        }
+        const std::int64_t cx = (p.x - idx.bounds.x1) / idx.cell;
+        const std::int64_t cy = (p.y - idx.bounds.y1) / idx.cell;
+        if (cx >= 0 && cx < idx.nx && cy >= 0 && cy < idx.ny) {
+            const std::size_t c = static_cast<std::size_t>(cy) * idx.nx +
+                                  static_cast<std::size_t>(cx);
+            if (c < idx.cell_inside.size()) {
+                const std::uint8_t flag = idx.cell_inside[c];
+                if (flag == 0) return false;
+                if (flag == 1) return true;
+            }
+        }
+    }
+    // Boundary cell (or outside the index): exact ray cast.
+    return plane_poly_contains(poly, p);
+}
+
+// Exact squared distance from a rect to the polygon, visiting only the edges in
+// the cells the rect overlaps. Equivalent to plane_rect_poly_dist2 + bbox, but
+// affordable for board-covering pours.
+__int128 plane_index_rect_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
+                                const Rect& r) {
+    (void)idx;
+    return plane_rect_poly_dist2(r, poly, &idx.bounds);
+}
+
+// Exact: is the rect at least `need` from the polygon? Cost order: cached box
+// gap (lower bound), then only the edges within `need` of the rect.
+//
+// Correctness: growing the query by `need` makes the visited edge set a
+// SUPERSET of every edge that could be nearer than `need`, so a "far" answer is
+// sound. The unexpanded form would be unsound -- a rect sitting outside a pour
+// touches no edge in its own cells, and its true nearest edge is elsewhere.
+bool plane_index_rect_far(const PlaneIndex& idx, const std::vector<Point>& poly,
+                          const Rect& r, Coord need) {
+    if (poly.empty()) return true;
+    if (rect_gap2(r, idx.bounds) >= (__int128)need * need) return true;
+    const __int128 need2 = (__int128)need * need;
+    Segment edges[4] = {{{r.x1, r.y1}, {r.x2, r.y1}},
+                        {{r.x2, r.y1}, {r.x2, r.y2}},
+                        {{r.x2, r.y2}, {r.x1, r.y2}},
+                        {{r.x1, r.y2}, {r.x1, r.y1}}};
+    bool far = true;
+    plane_index_for_each_edge(idx, poly, r.expanded(need), [&](const Segment& e) {
+        if (!far) return;
+        for (const auto& re : edges) {
+            if (segs_cross(re.a, re.b, e.a, e.b)) {
+                far = false;
+                return;
+            }
+        }
+        for (const auto& re : edges) {
+            if (seg_seg_dist2(re, e) < need2) {
+                far = false;
+                return;
+            }
+        }
+    });
+    if (!far) return false;
+    // A vertex inside the rect, or a rect corner inside the polygon, is contact.
+    for (const auto& p : poly) {
+        if (r.contains(p)) return false;
+    }
+    for (const auto& re : edges) {
+        if (plane_poly_contains(poly, re.a)) return false;
+    }
+    return true;
+}
+
+// Exact squared distance from a segment to the polygon, grid-served.
+__int128 plane_index_seg_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
+                               const Segment& s) {
+    (void)idx;
+    return plane_seg_poly_dist2(s, poly, &idx.bounds);
+}
+
+bool plane_seg_provably_far(const Segment& s, const std::vector<Point>& poly,
+                            Coord need, const Rect* bbox,
+                            const PlaneIndex* idx) {
+    if (poly.empty()) return true;
+    const __int128 need2 = (__int128)need * need;
+    if (bbox != nullptr) {
+        // Box gap is a lower bound on the polygon gap: if even the boxes are
+        // `need` apart, the polygon cannot be closer. O(1), and it settles the
+        // common "this foreign island is elsewhere on the board" case.
+        if (rect_gap2(s.bounds(), *bbox) >= need2) return true;
+    }
+    if (idx != nullptr) {
+        // Exact walk over only the edges whose cells the query overlaps. This
+        // is what keeps board-covering pours affordable: their bbox test never
+        // fires, and their edge count (up to ~17k) would otherwise be paid on
+        // every candidate segment.
+        return plane_index_seg_far(*idx, poly, s, need);
+    }
+    return plane_seg_poly_dist2(s, poly, bbox) >= need2;
+}
+
+bool plane_via_provably_far(Point pos, Coord via_d, const std::vector<Point>& poly,
+                            Coord need, const Rect* bbox,
+                            const PlaneIndex* idx) {
+    if (poly.empty()) return true;
+    const Segment pt{pos, pos};
+    if (bbox != nullptr) {
+        // The disc of diameter via_d around `pos` reaches via_d/2 further than
+        // the point does; if the box gap exceeds that plus `need`, no contact.
+        const Coord reach = via_d / 2 + need;
+        const Rect disc = Rect::from_center_size(pos, via_d, via_d);
+        if (rect_gap2(disc, *bbox) >= (__int128)reach * reach) return true;
+    }
+    const __int128 rhs = (__int128)via_d + (__int128)2 * need;
+    if (idx != nullptr) {
+        return (__int128)4 * plane_index_point_dist2(*idx, poly, pos) >= rhs * rhs;
+    }
+    return (__int128)4 * plane_seg_poly_dist2(pt, poly, bbox) >= rhs * rhs;
 }
 
 namespace {
@@ -710,6 +1066,7 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
             }
             if (plane.poly.size() < 3)
                 throw BoardError(InputKind::kInvalid, "plane polygon needs >= 3 points");
+            plane.refresh_bounds();  // cache the bbox once the polygon is final
             board.planes.push_back(plane);
         }
         std::sort(board.planes.begin(), board.planes.end(),

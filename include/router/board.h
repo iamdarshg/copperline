@@ -8,6 +8,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -190,6 +191,12 @@ inline KeepoutKind keepout_kind_from_name(const std::string& s) {
 // declared connected (e.g. stitched pours); different islands are isolated
 // unless routed copper visibly bridges them. `routable` marks whether the
 // zone may be used as a routing target (false = reference copper only).
+struct PlaneIndex;  // board.cpp: uniform-grid acceleration over poly edges
+
+// Built once per polygon by PlaneZone::refresh_bounds(); shared by every copy.
+std::shared_ptr<const PlaneIndex> build_plane_index(const std::vector<Point>& poly,
+                                                    const Rect& bounds);
+
 struct PlaneZone {
     int id = -1;
     NetId net = -1;
@@ -197,7 +204,53 @@ struct PlaneZone {
     std::vector<Point> poly;  // integer-nm polygon, >= 3 points
     int island = 0;
     bool routable = true;
-    Rect bounds() const;
+
+    // Rectangle bounds of `poly`.
+    //
+    // This is called from every plane-predicate hot path (graph edge legality,
+    // verifier clearance, via bundles, escape, diffpair) and each call used to
+    // rescan all vertices. That was fine while only 3 coarse zones were
+    // imported, but on a real board we now keep every island -- hundreds of
+    // polygons, the largest ~17k vertices -- so the rescan dominates:
+    // measured on drone-arm main, importing the real pours took escape from
+    // 29.6 s to 234 s and the arbiter from 39 s to 302 s with the vertex scan,
+    // and returns to baseline once the box is cached.
+    //
+    // `refresh_bounds()` must be called once by the importer after `poly` is
+    // filled (poly is assigned after construction). Until then `bounds()`
+    // computes on demand and does NOT write the cache, so it stays const and
+    // thread-safe for callers that skipped the refresh.
+    Rect bounds() const {
+        if (bounds_valid) return cached_bounds;
+        return compute_bounds();
+    }
+    Rect compute_bounds() const;
+    void refresh_bounds() {
+        cached_bounds = compute_bounds();
+        bounds_valid = true;
+        index = build_plane_index(poly, cached_bounds);
+    }
+    // For the optional `bbox` argument of the polygon predicates; nullptr means
+    // "no cached box", which is always safe -- it just costs the vertex scan.
+    const Rect* bbox_ptr() const { return bounds_valid ? &cached_bounds : nullptr; }
+    // Edge-grid accelerator; nullptr when not built (still correct, just slower).
+    const PlaneIndex* index_ptr() const { return index.get(); }
+
+    Rect cached_bounds{};
+    bool bounds_valid = false;
+
+    // Uniform-grid index over this polygon's edges, built once by
+    // refresh_bounds(). A real board imports pours whose bounding box covers
+    // most of the board (drone-arm main's F.Cu /GND spans (1,1)-(139,99) with
+    // 17,355 vertices), so the bbox test -- which settles "this pour is
+    // somewhere else" for small islands -- settles nothing for the big ones:
+    // every query still walked all 17k edges. The index makes query cost
+    // proportional to the edges NEAR the query instead.
+    //
+    // shared_ptr keeps PlaneZone cheaply copyable (Board is copied per worker)
+    // and shares one immutable index between all copies. Null = not built, in
+    // which case the predicates fall back to the exact vertex scan.
+    std::shared_ptr<const PlaneIndex> index;
 };
 
 // Issue #12: differential-pair declaration.
@@ -390,11 +443,74 @@ Point plane_poly_nearest(const std::vector<Point>& poly, Point p);
 // True when the segment touches or crosses the polygon.
 bool plane_seg_hits_poly(const Segment& s, const std::vector<Point>& poly);
 // True when the rect touches or overlaps the polygon.
-bool plane_rect_hits_poly(const Rect& r, const std::vector<Point>& poly);
+//
+// `bbox` is an optional precomputed bounds of `poly` (PlaneZone::cached_bounds,
+// built once by refresh_bounds()). When supplied, a query whose box is disjoint
+// from it returns immediately without touching a vertex. This early-out is
+// EXACT for hit detection: disjoint bounding boxes cannot overlap. Pass nullptr
+// when no cached box is available -- the predicates stay correct either way.
+bool plane_rect_hits_poly(const Rect& r, const std::vector<Point>& poly,
+                          const Rect* bbox = nullptr);
 // Exact squared centerline distance from a segment to a polygon (0 inside).
-__int128 plane_seg_poly_dist2(const Segment& s, const std::vector<Point>& poly);
+__int128 plane_seg_poly_dist2(const Segment& s, const std::vector<Point>& poly,
+                              const Rect* bbox = nullptr);
 // Exact squared edge-to-edge distance from a rect to a polygon (0 on hit).
-__int128 plane_rect_poly_dist2(const Rect& r, const std::vector<Point>& poly);
+__int128 plane_rect_poly_dist2(const Rect& r, const std::vector<Point>& poly,
+                               const Rect* bbox = nullptr);
+
+// Exact: is the segment at least `need` from the polygon, using the edge grid?
+bool plane_index_seg_far(const PlaneIndex& idx, const std::vector<Point>& poly,
+                         const Segment& s, Coord need);
+// Exact squared distance from a point to the polygon (0 inside), via the grid.
+__int128 plane_index_point_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
+                                 Point p);
+// Exact containment (boundary counts as inside), via the grid. Same answer as
+// `plane_poly_contains`, but it ray-casts only through p's own row of cells.
+// Required rather than optional: the hot predicates ask containment on every
+// candidate probe, and the linear form walks all vertices (17,355 on the
+// largest island of drone-arm main), which re-serialised the whole run.
+bool plane_index_contains(const PlaneIndex& idx, const std::vector<Point>& poly,
+                          Point p);
+// Exact: is the rect at least `need` from the polygon? Visits only the edges
+// within `need` of the rect (a superset of every edge that could be nearer), so
+// a "far" verdict is sound. This is the sound way to use the grid: an
+// UNEXPANDED query would miss the true nearest edge of a rect sitting outside
+// the pour, which is exactly how a naive indexed form goes wrong.
+bool plane_index_rect_far(const PlaneIndex& idx, const std::vector<Point>& poly,
+                          const Rect& r, Coord need);
+// Exact squared distance from a rect to the polygon (0 on hit), via the grid.
+// Same answer as `plane_rect_poly_dist2`, but it visits only the edges in the
+// cells the rect overlaps. Required for pads against board-covering pours: the
+// largest /GND island on drone-arm main has 17,355 vertices spanning the board,
+// so the bbox prefilter never fires and the unindexed path dominated both
+// `router verify` and the per-epoch legality gate.
+__int128 plane_index_rect_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
+                                const Rect& r);
+// Exact squared distance from a segment to the polygon (0 on hit), via the grid.
+// Reporting-grade twin of `plane_index_seg_far`: same traversal, returns the
+// distance instead of a boolean.
+__int128 plane_index_seg_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
+                               const Segment& s);
+
+// True when the segment is PROVABLY at least `need` away from the polygon.
+//
+// Hot-path form of the clearance test, in cost order: (1) the segment's
+// bounding box against the polygon's cached box settles "this foreign island is
+// elsewhere" in a few integer comparisons; (2) the edge grid (`idx`) visits only
+// edges near the query. Both are exact -- the box gap is a lower bound on the
+// polygon gap -- so "provably far" never masks a real violation.
+//
+// All three arguments are optional accelerators: nullptr simply costs more. This
+// matters because a real board imports every pour island (drone-arm main keeps
+// 279, the largest ~17k vertices spanning the whole board, so its box test never
+// fires and the grid is what makes the query affordable).
+bool plane_seg_provably_far(const Segment& s, const std::vector<Point>& poly,
+                            Coord need, const Rect* bbox = nullptr,
+                            const PlaneIndex* idx = nullptr);
+// Same, for a via barrel disc of diameter `via_d`.
+bool plane_via_provably_far(Point pos, Coord via_d, const std::vector<Point>& poly,
+                            Coord need, const Rect* bbox = nullptr,
+                            const PlaneIndex* idx = nullptr);
 
 // Typed input failure: lets the CLI map invalid files vs malformed rules
 // to distinct process exit codes without parsing prose.

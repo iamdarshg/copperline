@@ -1023,6 +1023,7 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
         zone.island = zone.id;  // own island: no silent stitching across pours
         zone.routable = true;
         zone.poly = std::move(poly);
+        zone.refresh_bounds();  // cache the bbox once the polygon is final
         board.planes.push_back(std::move(zone));
     };
     for (const SexprNode* pl : structure->find_all("plane")) {

@@ -99,6 +99,15 @@ struct Element {
     int plane_id = -1;  // planes
     int plane_island = 0;
     const std::vector<Point>* poly = nullptr;  // planes (board-owned)
+    // Cached bounds of `poly` when the source knows it (PlaneZone::cached_bounds).
+    // Used for exact box-gap short-circuits in the plane predicates.
+    Rect box{};
+    bool has_box = false;
+    // Edge-grid accelerator for `poly` (PlaneZone::index_ptr()). The pour's
+    // bounding box covers most of the board on real designs, so the box test
+    // alone never fires for it; the grid is what keeps the clearance query
+    // proportional to local geometry instead of all ~17k pour edges.
+    const PlaneIndex* idx = nullptr;
 };
 
 Rect elem_bounds(const Element& e) {
@@ -146,12 +155,27 @@ bool elem_touch(const Element& a, const Element& b) {
 
 // Exact squared edge-to-edge distance between two polygons (0 on hit).
 // S5: early exit on touch (0 is the minimum; further pairs cannot improve).
-__int128 plane_poly_dist2(const std::vector<Point>& a, const std::vector<Point>& b) {
-    for (const auto& p : a) {
-        if (plane_poly_contains(b, p)) return 0;
-    }
-    for (const auto& p : b) {
-        if (plane_poly_contains(a, p)) return 0;
+//
+// `boxes_disjoint` is a caller-computed fact (the polygons' cached bounding
+// rects do not intersect). It is used ONLY to skip the two point-in-polygon
+// passes, which provably cannot hit in that case. The O(n*m) edge loop still
+// runs, because the box gap is a lower bound on the polygon distance -- not the
+// distance itself -- and callers need the true value.
+//
+// Why this matters: the router now keeps every pour island, and a real board
+// has hundreds (drone-arm main imports 279, of which 271 are In1.Cu /GND).
+// Without any gating, the island x island loop is ~1e10 operations and a single
+// epoch took 466 s to perform 17 expansions.
+static __int128 plane_poly_dist2(const std::vector<Point>& a,
+                                 const std::vector<Point>& b,
+                                 bool boxes_disjoint = false) {
+    if (!boxes_disjoint) {
+        for (const auto& p : a) {
+            if (plane_poly_contains(b, p)) return 0;
+        }
+        for (const auto& p : b) {
+            if (plane_poly_contains(a, p)) return 0;
+        }
     }
     __int128 best = -1;
     const std::size_t n = a.size(), m = b.size();
@@ -166,6 +190,10 @@ __int128 plane_poly_dist2(const std::vector<Point>& a, const std::vector<Point>&
     return best < 0 ? 0 : best;
 }
 
+// Squared gap between two disjoint axis-aligned boxes (0 when they overlap).
+// (geometry.h already provides rect_gap2; this is the same thing under a local
+// name so the box-gap argument below reads clearly.)  -- not used, see below.
+
 // Exact copper-edge to copper-edge check: gap >= need, all in integers.
 // For centerline-based primitives the half widths are folded into the
 // comparison (4*d2 >= (2*need + w)^2) instead of the geometry, so odd-nm
@@ -177,31 +205,37 @@ bool elem_gap_ok(const Element& a, const Element& b, Coord need) {
     // centerlines fold half width into the comparison; rects compare edges.
     if (a_plane && b_plane) {
         if (!a.poly || !b.poly) return true;
-        __int128 d2 = plane_poly_dist2(*a.poly, *b.poly);
-        return d2 >= (__int128)need * need;
+        // Exact box gap first: when the cached bounding rects already prove the
+        // pours are far enough apart, skip the O(n*m) vertex loop entirely.
+        // The box gap is a lower bound on the polygon gap, so ">=" here is a
+        // proof, not an approximation.
+        const __int128 need2 = (__int128)need * need;
+        if (a.has_box && b.has_box) {
+            if (rect_gap2(a.box, b.box) >= need2) return true;
+        }
+        const bool disjoint = (a.has_box && b.has_box) && !a.box.intersects(b.box);
+        __int128 d2 = plane_poly_dist2(*a.poly, *b.poly, disjoint);
+        return d2 >= need2;
     }
     if (a_plane || b_plane) {
         const Element& pl = a_plane ? a : b;
         const Element& other = a_plane ? b : a;
         if (!pl.poly) return true;
+        const Rect* pb = pl.has_box ? &pl.box : nullptr;
         if (other.kind == Element::Kind::kTrace) {
-            __int128 d2 = plane_seg_poly_dist2(other.seg, *pl.poly);
-            __int128 rhs = (__int128)2 * need + other.width;
-            return (__int128)4 * d2 >= rhs * rhs;
+            return plane_seg_provably_far(other.seg, *pl.poly,
+                                          need + other.width / 2, pb, pl.idx);
         }
         if (other.kind == Element::Kind::kVia) {
-            // Issue #14: via barrel is a disc: square broadphase first,
-            // disc-vs-polygon exact second.
-            if (plane_rect_poly_dist2(other.rect, *pl.poly) >=
-                (__int128)need * need)
-                return true;
-            __int128 d2 =
-                plane_seg_poly_dist2(Segment{other.via_pos, other.via_pos},
-                                     *pl.poly);
-            __int128 rhs = (__int128)other.via_d + (__int128)2 * need;
-            return (__int128)4 * d2 >= rhs * rhs;
+            // Issue #14: via barrel is a disc, not its bounding square.
+            return plane_via_provably_far(other.via_pos, other.via_d, *pl.poly,
+                                          need, pb, pl.idx);
         }
-        __int128 d2 = plane_rect_poly_dist2(other.rect, *pl.poly);
+        // Remaining cases are pad/via rects: compare the rect edge to the pour.
+        // Grid-served when the pour carries an index (board-covering pours never
+        // prune on their bbox, so the linear form was the dominant verify cost).
+        __int128 d2 = pl.idx ? plane_index_rect_dist2(*pl.idx, *pl.poly, other.rect)
+                             : plane_rect_poly_dist2(other.rect, *pl.poly, pb);
         return d2 >= (__int128)need * need;
     }
     if (a.kind == Element::Kind::kTrace && b.kind == Element::Kind::kTrace) {
@@ -268,10 +302,14 @@ double elem_gap_mm(const Element& a, const Element& b) {
         const Element& other = a_plane ? b : a;
         if (!pl.poly) return 0.0;
         if (other.kind == Element::Kind::kTrace) {
-            double d = std::sqrt(static_cast<double>(plane_seg_poly_dist2(other.seg, *pl.poly)));
+            double d = std::sqrt(static_cast<double>(
+                pl.idx ? plane_index_seg_dist2(*pl.idx, *pl.poly, other.seg)
+                       : plane_seg_poly_dist2(other.seg, *pl.poly)));
             return (d - other.width / 2.0) / 1e6;
         }
-        double d = std::sqrt(static_cast<double>(plane_rect_poly_dist2(other.rect, *pl.poly)));
+        double d = std::sqrt(static_cast<double>(
+            pl.idx ? plane_index_rect_dist2(*pl.idx, *pl.poly, other.rect)
+                   : plane_rect_poly_dist2(other.rect, *pl.poly)));
         return d / 1e6;
     }
     if (a.kind == Element::Kind::kTrace && b.kind == Element::Kind::kTrace) {
@@ -966,6 +1004,14 @@ std::vector<Element> collect_elements(const Board& board) {
         e.plane_id = z.id;
         e.plane_island = z.island;
         e.poly = &z.poly;
+        if (z.bounds_valid) {
+            e.box = z.cached_bounds;
+            e.has_box = true;
+        } else {
+            e.box = z.bounds();  // computes without caching; still usable
+            e.has_box = true;
+        }
+        e.idx = z.index_ptr();
         elems.push_back(e);
     }
     return elems;

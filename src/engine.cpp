@@ -60,6 +60,8 @@ JsonValue EscapeStageInfo::to_json() const {
     r["unresolved_terminals"] = json_int_array(
         std::vector<int>(unresolved_terminals.begin(), unresolved_terminals.end()));
     r["unresolved_reasons"] = json_string_array(unresolved_reasons);
+    r["timed_out"] = JsonValue(timed_out);
+    r["blockers"] = json_string_array(blockers);
     return r;
 }
 
@@ -405,6 +407,11 @@ RouteReport RouterEngine::run() {
     double ms_escape = 0, ms_taskgen = 0, ms_batch = 0, ms_workers = 0;
     double ms_arbiter = 0, ms_recovery = 0, ms_materialize = 0, ms_tuning = 0;
     double ms_attribution = 0, ms_verify = 0, ms_optimizer = 0, ms_hash = 0;
+    // --time-stages: the pre-epoch setup used to be one opaque "taskgen"
+    // bucket, which hid a 700 s stall (one epoch never started on drone-arm
+    // main after pours were imported). These sub-stages name every part.
+    double ms_pre_density = 0, ms_pre_tasks = 0, ms_pre_depth = 0;
+    double ms_pre_diff = 0, ms_pre_corr = 0;
     // --time-stages diagnostics: worker phase split (guidance/graph/A*/fill).
     RoutePhaseTiming phase_timing;
     sparse_graph_build_phases_reset();
@@ -636,36 +643,34 @@ RouteReport RouterEngine::run() {
         }
         resolver_.rebind(&board_);
         if (esc.timed_out) {
-            report.status = "TIMEOUT";
-            report.result_category = result_category(report.status);
-            report.stats.nets_total = static_cast<int>(board_.nets.size());
-            report.stats.time_ms =
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - t0)
-                    .count();
-            report.board_hash = geometry_hash(board_);
-            RouteFailure f;
-            f.reason = "timeout";
-            f.blockers.push_back("escape preprocessing deadline reached");
-            f.category = report.result_category;
-            report.failures.push_back(std::move(f));
-            BoardVerifier verifier;
-            apply_verifier_gate(report, verifier.verify(board_, resolver_, ctx));
+            // Escape is OPTIONAL PREPROCESSING, not the router. Its job is to
+            // give dense pads an exit before global routing starts; when its
+            // reserved share runs out, whatever it already committed is legal
+            // verified geometry and the epochs should carry on from there.
+            //
+            // This used to abort the whole run with status=TIMEOUT, which on a
+            // real board is catastrophic: escape's share is half the budget, so
+            // hitting it reported "0 epochs, 0 tasks, everything timed out" and
+            // threw away the entire routing budget. It also masked the real
+            // cause -- on drone-arm main escape was slow because every plane
+            // predicate scanned all pour vertices, not because the pads were
+            // impossible.
+            //
+            // Record the degradation where it is visible in the report, then
+            // fall through to routing with the partial escape result.
+            report.escape_stage.timed_out = true;
+            report.escape_stage.blockers.push_back(
+                "escape preprocessing deadline reached; routing continued with "
+                "the partial escape result");
             if (options_.progress) {
                 JsonValue ev = JsonValue::object();
-                ev["event"] = "preprocessing_timeout";
+                ev["event"] = "escape_deadline_reached";
                 ev["phase"] = "escape";
-                ev["status"] = report.status;
+                ev["pads_total"] = static_cast<double>(esc.pads_total);
+                ev["pads_escaped"] = static_cast<double>(esc.pads_with_candidates);
+                ev["continued"] = JsonValue(true);
                 options_.progress(ev);
-                JsonValue done = JsonValue::object();
-                done["event"] = "done";
-                done["status"] = report.status;
-                done["connected_terminals"] =
-                    static_cast<double>(report.connected_terminals);
-                done["total_terminals"] = static_cast<double>(report.total_terminals);
-                options_.progress(done);
             }
-            return report;
         }
     }
 
@@ -702,6 +707,8 @@ RouteReport RouterEngine::run() {
     const auto t_taskgen_start = stage_now();
     DensityEstimator density_est;
     DensityResult density = density_est.analyze(board_);
+    ms_pre_density = stage_ms(t_taskgen_start, stage_now());
+    const auto t_pre_tasks = stage_now();
 
     // ---- Connection tasks from RouteTrees (on the escape-augmented board) --
     // Two-terminal nets with escape copper now yield has_copper_target tasks
@@ -752,6 +759,8 @@ RouteReport RouterEngine::run() {
     // NOTE (issue #1): is_escape_stub ownership is real now (escape stubs
     // committed above with task_pos=-1). Global routes must NOT infer escape
     // status from centre depth; only the committed stubs carry the flag.
+    ms_pre_tasks = stage_ms(t_pre_tasks, stage_now());
+    const auto t_pre_depth = stage_now();
     std::map<TermId, int> depth_of;
     {
         FinePitchDetector detector;
@@ -826,9 +835,14 @@ RouteReport RouterEngine::run() {
     };
     std::vector<int> all_idx(tasks.size());
     for (std::size_t i = 0; i < tasks.size(); ++i) all_idx[i] = static_cast<int>(i);
+    ms_pre_depth = stage_ms(t_pre_depth, stage_now());
+    const auto t_pre_diff = stage_now();
     refresh_difficulties(all_idx);
+    ms_pre_diff = stage_ms(t_pre_diff, stage_now());
+    const auto t_pre_corr = stage_now();
     for (std::size_t i = 0; i < tasks.size(); ++i)
         corridors[i] = cached_corridor(tasks[i]);
+    ms_pre_corr = stage_ms(t_pre_corr, stage_now());
     ms_taskgen = stage_ms(t_taskgen_start, stage_now());
 
     report.stats.tasks_total = static_cast<int>(tasks.size());
@@ -3002,6 +3016,8 @@ RouteReport RouterEngine::run() {
             "\"optimizer_ms\":%.3f,\"hash_ms\":%.3f,"
             "\"guide_ms\":%.3f,\"graph_ms\":%.3f,\"soft_ms\":%.3f,"
             "\"astar_ms\":%.3f,\"fill_ms\":%.3f,\"task_calls\":%lld,"
+            "\"pre_density_ms\":%.3f,\"pre_tasks_ms\":%.3f,\"pre_depth_ms\":%.3f,"
+            "\"pre_diff_ms\":%.3f,\"pre_corr_ms\":%.3f,"
             "\"gb_obstacles_ms\":%.3f,\"gb_bases_ms\":%.3f,"
             "\"gb_nodes_ms\":%.3f,\"gb_edges_ms\":%.3f,"
             "\"gb_via_ms\":%.3f,\"gb_final_ms\":%.3f,\"gb_calls\":%lld,"
@@ -3018,6 +3034,7 @@ RouteReport RouterEngine::run() {
             phase_timing.materialize_ns.load(std::memory_order_relaxed) / 1e6,
             static_cast<long long>(
                 phase_timing.calls.load(std::memory_order_relaxed)),
+            ms_pre_density, ms_pre_tasks, ms_pre_depth, ms_pre_diff, ms_pre_corr,
             gbp.obstacles_ns / 1e6, gbp.bases_ns / 1e6, gbp.nodes_ns / 1e6,
             gbp.edges_ns / 1e6, gbp.via_ns / 1e6, gbp.finalize_ns / 1e6,
             static_cast<long long>(gbp.calls),
