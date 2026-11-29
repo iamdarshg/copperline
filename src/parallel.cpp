@@ -372,6 +372,21 @@ int resolve_worker_threads(int requested_threads) {
     return static_cast<int>(hw);
 }
 
+int memory_bounded_workers(int threads, std::size_t budget_bytes,
+                           std::size_t per_candidate_bytes) {
+    if (threads < 1) threads = 1;
+    if (budget_bytes == 0) return threads;  // unbounded by memory
+    if (per_candidate_bytes == 0) per_candidate_bytes = kPerCandidateBytes;
+    // Fixed process footprint (imported board, per-pour edge grids, caches) is
+    // already spent; only the remainder can fund in-flight candidates.
+    if (budget_bytes <= kProcessFixedBytes) return 1;
+    const std::size_t room = budget_bytes - kProcessFixedBytes;
+    std::size_t bound = room / per_candidate_bytes;
+    if (bound < 1) bound = 1;
+    if (static_cast<std::size_t>(threads) > bound) return static_cast<int>(bound);
+    return threads;
+}
+
 BatchSelection select_interference_batch(const std::vector<int>& ordered_global_idx,
                                          const std::vector<ConnectionTask>& tasks,
                                          const std::vector<Corridor>& corridors,
@@ -1129,6 +1144,19 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
 
     SparseRoutingGraph graph;
     AStarResult res;
+    // Counted while the graph still exists: the failure attribution below needs
+    // only this scalar, and keeping the whole graph alive just to re-count it
+    // costs a full build's memory on the last-resort path. -1 = not yet known.
+    int graph_via_edges = -1;
+    auto count_via_edges = [&]() {
+        if (graph_via_edges >= 0) return graph_via_edges;
+        int n = 0;
+        for (std::size_t ni = 0; ni < graph.nodes().size(); ++ni)
+            for (const auto& e : graph.edges(static_cast<int>(ni)))
+                if (e.is_via) ++n;
+        graph_via_edges = n;
+        return n;
+    };
     if (guidance_on && guide.found && !guide.level_paths.empty()) {
         const std::vector<Point>& path = guide.level_paths.back();
         // Clipped attempts around the corridor (widening), then the
@@ -1182,6 +1210,14 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
     if (!res.found && res.fail_reason != "budget_exhausted" &&
         !eff_budget.is_last_resort()) {
         const SparseGraphBudget lr = SparseGraphBudget::last_resort();
+        // Release the culled graph BEFORE building the last-resort one. The
+        // two are not needed simultaneously: A* on `lr_graph` is what decides
+        // success, and `graph` is only overwritten afterwards (by move) in
+        // both branches below. Keeping both alive measured as a ~50 MB spike
+        // per concurrent worker (a last-resort build is 2048 bases / K=64 with
+        // a much larger edge set), and this site is reached for every task
+        // that misses at the ordinary scale.
+        graph = SparseRoutingGraph{};
         SparseRoutingGraph lr_graph = build_graph_with(nullptr, 0, lr);
         auto t_a0 = now_tp();
         AStarResult lr_res = astar_route(lr_graph, eff_mult, astar_cfg);
@@ -1202,6 +1238,15 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
             cand.hierarchy.fallback_reason = "last_resort_miss";
             cand.hierarchy.exact_expansions = res.expansions;
         }
+    }
+    // Failure needs one scalar from the graph (whether ANY via edge exists, for
+    // the bundle-infeasibility attribution below) and nothing else, so cache it
+    // and drop the graph now. On a miss this frees the widest graph the build
+    // ever made (2048 bases / K=64, measured ~50 MB) before the caller returns,
+    // instead of holding it until the candidate goes out of scope.
+    if (!res.found) {
+        count_via_edges();
+        graph = SparseRoutingGraph{};
     }
     cand.expansions = res.expansions;
     cand.closest_node = res.closest_node;
@@ -1248,10 +1293,7 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         // blocked parallel bundle from a plain maze failure so agents get a
         // stable reason category.
         if (src_layer != primary_dst_layer) {
-            int via_edges = 0;
-            for (std::size_t ni = 0; ni < graph.nodes().size(); ++ni)
-                for (const auto& e : graph.edges(static_cast<int>(ni)))
-                    if (e.is_via) ++via_edges;
+            const int via_edges = count_via_edges();
             if (via_edges == 0) {
                 LayerSpan span{src_layer, primary_dst_layer};
                 NetId probe_exempt = pair ? pair->net_n : -1;

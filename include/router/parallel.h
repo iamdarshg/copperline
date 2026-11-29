@@ -56,16 +56,29 @@ inline constexpr int kBatchMaxRelaxSteps = 8;
 // for diagnostics. Batch formation itself streams rows (O(batch * remaining))
 // and never allocates a dense N^2 double matrix.
 inline constexpr std::size_t kMaxStoredInterferencePairs = 8192;
-// Router memory budget (dev default, mirrors build/test cap): 2048MB total.
+// Router memory budget (dev default, mirrors build/test cap): 600MB total.
 // Per-candidate planning overhead estimate used to bound batch width.
 inline constexpr std::size_t kRouterMemoryBudgetBytes = 600ULL * 1024ULL * 1024ULL;
-// Per-in-flight-task memory charged by the batch memory bound. Measured on the
-// ESC: peak RSS is transient and essentially independent of the batch width
-// (batch 9 -> 1931 MB, batch 32 -> 2039 MB, i.e. ~5 MB marginal per task), so
-// the previous 64 MB estimate collapsed the batch to floor(budget/64) for no
-// real memory benefit. 16 MB keeps a conservative margin over the measured
-// marginal while letting the batch actually saturate the worker pool.
-inline constexpr std::size_t kPerCandidateBytes = 16ULL * 1024ULL * 1024ULL;
+// Peak RSS is modelled as (process-fixed) + (in-flight candidates) x (per
+// candidate), both measured on drone-arm main (6 layers, 140x100 mm, 679
+// terminals, 279 pour islands), `--threads 1/2/3/4/8` with 120-300 s budgets:
+//
+//   threads  1      2      3      4      8
+//   peakMB   357  526.5   616    855   1202-1312
+//
+// which fits peak = 225 + 136 x n to within a few MB (n = concurrent worker
+// threads; 1312 at n=8). The slope is real allocation, not allocator slack: a
+// worker owns its sparse graph (measured +3.4 MB at 128 bases/K=8, +5.2 MB at
+// 384/16) and, whenever a task misses at the ordinary scale, a second
+// last-resort build (2048 bases/K=64: +49 MB, with 321k edges and 203k
+// rejection probes). So the budget must bound CONCURRENCY, not only batch
+// width -- at 400 MB exactly one candidate may be in flight.
+//
+// These constants are deliberately conservative on the fixed term (it includes
+// the imported board, the per-pour edge grids and the DRC caches). Over-
+// estimating it only lowers concurrency, which cannot break the budget.
+inline constexpr std::size_t kProcessFixedBytes = 225ULL * 1024ULL * 1024ULL;
+inline constexpr std::size_t kPerCandidateBytes = 136ULL * 1024ULL * 1024ULL;
 // Starvation bonus per deferred epoch added to the scheduling value so
 // repeatedly deferred tasks rise to the front deterministically.
 inline constexpr double kStarvationBonusPerEpoch = 1.0;
@@ -158,6 +171,21 @@ int memory_bounded_batch_width(int requested_width, std::size_t budget_bytes,
                                std::size_t per_task_bytes);
 // Worker resolution: explicit --threads wins; 0/negative means "all CPUs".
 int resolve_worker_threads(int requested_threads);
+// Memory-bounded concurrency: the largest number of candidates that may be in
+// flight at once without the modelled peak exceeding `budget_bytes`, capped by
+// `threads` and never below 1. Peak is modelled as
+//   kProcessFixedBytes + n * kPerCandidateBytes,
+// both measured (see the constants above). A budget of 0 means "unbounded by
+// memory" and returns `threads` unchanged.
+//
+// This is what makes --memory-budget-mb mean something. Bounding batch width
+// alone was not enough: the engine runs `min(threads, batch_n)` workers, so a
+// narrow batch with a wide thread pool still ran many graphs at once. Because
+// one candidate is enough to make progress and the graph scale (not the worker
+// count) drives search quality, lowering concurrency trades wall clock for
+// memory without changing committed geometry.
+int memory_bounded_workers(int threads, std::size_t budget_bytes,
+                           std::size_t per_candidate_bytes = 0);
 
 // Greedy batch from a deterministic priority order (engine scheduler order).
 // Starts from the highest-value eligible task, then adds each later task in

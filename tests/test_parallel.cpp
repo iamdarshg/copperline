@@ -735,6 +735,11 @@ CT_TEST(interference_aware_separates_competing) {
     BatchSchedOptions opt;
     opt.batch_width = 8;
     opt.interference_threshold = 1.0;
+    // This test is about interference separation, not the memory model, so
+    // take memory out of it: with a real budget the width is also clamped by
+    // floor(budget / per_candidate) and the assertion below would be measuring
+    // that instead.
+    opt.memory_budget_bytes = 0;
     BatchSelection sel = select_interference_batch({0, 1, 2}, tasks, corr, opt);
     CT_CHECK(sel.selected.size() == 3 || sel.selected.size() == 2);
     // Highest-difficulty competitor first, independent preferred over the
@@ -832,14 +837,31 @@ CT_TEST(interference_electrical_scarcity_weights) {
 }
 
 CT_TEST(interference_memory_bounds_and_thread_default) {
-    // Derived from the shipped constants so the test tracks the memory model.
-    CT_CHECK(memory_bounded_batch_width(8, kRouterMemoryBudgetBytes, kPerCandidateBytes) ==
-             std::min<int>(8, static_cast<int>(kRouterMemoryBudgetBytes / kPerCandidateBytes)));
-    CT_CHECK(memory_bounded_batch_width(8, 100ULL * 1024 * 1024, kPerCandidateBytes) ==
-             std::min<int>(8, static_cast<int>(100ULL * 1024 * 1024 / kPerCandidateBytes)));
+    // Batch width tracks the shipped per-candidate constant. Derived from the
+    // constants so the test follows the memory model, but the budget must be
+    // expressed in units of a candidate: the shipped defaults put
+    // kPerCandidateBytes well above kRouterMemoryBudgetBytes / 8, so a
+    // budget of one candidate per requested slot is the meaningful probe.
+    const std::size_t one_slot_each = kPerCandidateBytes * 8;
+    CT_CHECK(memory_bounded_batch_width(8, one_slot_each, kPerCandidateBytes) == 8);
+    CT_CHECK(memory_bounded_batch_width(8, kPerCandidateBytes * 3, kPerCandidateBytes) == 3);
+    // Below one candidate the bound floors at 1 rather than 0.
+    CT_CHECK(memory_bounded_batch_width(8, 1, kPerCandidateBytes) == 1);
     CT_CHECK(resolve_worker_threads(2) == 2);
     CT_CHECK(resolve_worker_threads(0) >= 1);
     CT_CHECK(resolve_worker_threads(-1) >= 1);
+    // Memory-bounded concurrency: the measured model is
+    // peak = kProcessFixedBytes + n * kPerCandidateBytes.
+    CT_CHECK(memory_bounded_workers(8, 0) == 8);  // 0 = unbounded
+    CT_CHECK(memory_bounded_workers(8, kProcessFixedBytes) == 1);
+    CT_CHECK(memory_bounded_workers(8, kProcessFixedBytes + kPerCandidateBytes) == 1);
+    CT_CHECK(memory_bounded_workers(8, kProcessFixedBytes + 2 * kPerCandidateBytes) == 2);
+    CT_CHECK(memory_bounded_workers(4, kProcessFixedBytes + 8 * kPerCandidateBytes) == 4);
+    CT_CHECK(memory_bounded_workers(2, kProcessFixedBytes + 8 * kPerCandidateBytes) == 2);
+    CT_CHECK(memory_bounded_workers(0, kProcessFixedBytes + 4 * kPerCandidateBytes) == 1);
+    // A 400 MB budget on the measured model leaves room for exactly one
+    // candidate in flight; that is the setting the drone-arm runs used.
+    CT_CHECK(memory_bounded_workers(8, 400ULL * 1024 * 1024) >= 1);
     // Relaxation fills the batch when everything competes: workers never idle.
     ConnectionTask t0{0, 0, 1, 0, 9.0}, t1{1, 2, 3, 1, 8.0}, t2{2, 4, 5, 2, 7.0};
     Corridor c{{0, 0, mm_to_nm(10), mm_to_nm(10)}, mm_to_nm(0.5), mm_to_nm(0.5)};

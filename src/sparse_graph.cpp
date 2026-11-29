@@ -1078,7 +1078,16 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         }
     };
     OutcomeMap aligned_outcome;
-    aligned_outcome.init(g.nodes_.size() * 40 + 64);
+    // Initial reserve is deliberately a modest fraction of the node count
+    // rather than a generous over-estimate. Each reserved slot carries a
+    // DecidedEdge (~440 B: three SparseEdge plus three string-carrying
+    // probes), so reserving `nodes * 40` cost 24 MB for a 1.4k-node graph and
+    // 48 MB for a last-resort build -- measured as the single largest
+    // per-build allocation, and the reason peak RSS tracked concurrent builds
+    // at ~90-180 MB each. The real decided-pair count is far smaller than the
+    // old estimate; `grow()` doubles and re-inserts in `outs` order (so the
+    // result is unchanged), and capacity beyond actual use is never touched.
+    aligned_outcome.init(std::min<std::size_t>(g.nodes_.size() * 4 + 64, 8192));
     for (const auto& [layer, ids] : layer_nodes) {
         // Aligned pairs (shared x or y) preserve corridors at any distance.
         std::map<Coord, std::vector<int>> by_x, by_y;

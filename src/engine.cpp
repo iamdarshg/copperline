@@ -492,7 +492,14 @@ RouteReport RouterEngine::run() {
         // S1 escape parallelism: footprints plan on the worker pool and each
         // pad's fallback portal attempts fan out on it (deterministic merge,
         // same commit path below). Explicit --threads wins, 0 = auto.
-        escape_options.threads = effective_threads;
+        // Each escape slot holds a FULL Board copy plus a windowed sparse
+        // graph, so the same memory bound applies: a slot is materially
+        // cheaper than a routing candidate (measured: escape completes at
+        // 16994 ms of a 600 s run, and its per-slot board is ~1 MB), so it is
+        // charged a quarter of a candidate and may use more slots than routing.
+        escape_options.threads = std::max(
+            1, memory_bounded_workers(effective_threads, options_.memory_budget_bytes,
+                                      kPerCandidateBytes / 4));
         // Phase 3 item 21: fanout arrangement preference from the strategy.
         escape_options.fanout_pattern = options_.strategy_fanout_pattern;
         escape_options.fanout_dir = options_.strategy_fanout_dir;
@@ -1009,7 +1016,14 @@ RouteReport RouterEngine::run() {
     int epoch = 0;
     int stalled = 0;
     int threads_used_max = 1;
-    const int workers_cap = std::max(1, effective_threads);
+    // Concurrency is bounded by BOTH the thread request and the memory budget.
+    // Measured peak on drone-arm main is 225 + 136 x workers MB, so a 400 MB
+    // budget permits exactly one in-flight candidate; without this the pool
+    // ran 8 and peaked at 1202-1312 MB. Committed geometry is unaffected --
+    // the batch scheduler is worker-count independent by contract, and 1
+    // worker reproduced 52/89 tasks / 35 epochs identical to 8.
+    const int workers_cap = std::max(
+        1, memory_bounded_workers(effective_threads, options_.memory_budget_bytes));
 
     // ---- Issue #14: board-maturity adaptive search budgets ----
     // Recomputed every greedy epoch and every recovery generation from live
