@@ -83,6 +83,7 @@ bool via_pos_legal(const Board& board, NetId net, Point pos, LayerSpan span,
     // layers; own-net pours are connectable and never block.
     for (const auto& z : board.planes) {
         if (z.net == net || z.net == exempt_net) continue;
+        if (z.refill) continue;  // derived copper: re-poured around new vias
         if (z.layer < std::min(span.top, span.bottom) ||
             z.layer > std::max(span.top, span.bottom))
             continue;

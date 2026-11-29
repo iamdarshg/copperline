@@ -12,6 +12,7 @@
 
 #include "router/astar.h"
 #include "router/density.h"
+#include "router/pad_geometry.h"
 #include "router/parallel.h"
 #include "router/simplify.h"
 #include "router/sparse_graph.h"
@@ -30,6 +31,28 @@ constexpr int kExitDy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
 
 inline Coord pitch_fallback(const FinePitchFootprint& fp) {
     return fp.pitch_nm > 0 ? fp.pitch_nm : mm_to_nm(0.8);
+}
+
+// Exact pad-vs-segment clearance test: true when the pad's real copper is at
+// least `need` away from the segment centreline.
+//
+// Escape used to test foreign pads as their AABB (`seg_rect_dist2(s,
+// o.pad_rect())`), which can only ever over-block: a round pad's box corner
+// sits sqrt(2)x further out than its copper, so diagonal exit rays from a pad
+// surrounded by round neighbours were rejected as "blocked" long before the
+// copper was actually in the way. That is exactly the class of false positive
+// the verifier shed in issue #31, and it showed up here as the dominant
+// `no_exit_sectors` infeasibility reason. The box test is kept ahead of this
+// one because it is cheap and exact when it rejects.
+inline bool pad_seg_clear(const Terminal& t, const Segment& s, Coord need) {
+    const double gap = pad_seg_dist(t, static_cast<double>(s.a.x),
+                                    static_cast<double>(s.a.y),
+                                    static_cast<double>(s.b.x),
+                                    static_cast<double>(s.b.y));
+    // `need` already carries the trace half width (every caller builds it as
+    // clearance + half_w), so it is compared directly. 1 nm of slack covers the
+    // double round trip in pad_seg_dist and is far below any manufacturing grid.
+    return gap + 1.0 >= static_cast<double>(need);
 }
 
 // Local window board: escape search is local (pad -> boundary portal), so the
@@ -359,7 +382,8 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
                     std::string cs;
                     Coord c = resolver.requiredClearance(t->net, o.net, t->layer, ctx, &cs);
                     Coord need = c + half_w;
-                    if (seg_rect_dist2(seg, o.pad_rect()) < (__int128)need * need) {
+                    if (seg_rect_dist2(seg, o.pad_rect()) < (__int128)need * need &&
+                        !pad_seg_clear(o, seg, need)) {
                         ok = false;
                         break;
                     }
@@ -385,7 +409,7 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
                 Coord need = c + half_w;
                 __int128 d2 = seg_rect_dist2(seg, o.pad_rect());
                 __int128 need2 = (__int128)need * need;
-                if (d2 < need2) {
+                if (d2 < need2 && !pad_seg_clear(o, seg, need)) {
                     ok = false;
                     break;
                 }
@@ -560,7 +584,9 @@ bool direct_seg_legal(const Board& work, const RuleResolver& resolver,
         if (o.net == net || o.layer != layer) continue;
         std::string cs;
         Coord need = resolver.requiredClearance(net, o.net, layer, ctx, &cs) + half_w;
-        if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need) return false;
+        if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need &&
+            !pad_seg_clear(o, s, need))
+            return false;
     }
     for (const auto& o : work.traces) {
         if (o.net == net || o.layer != layer) continue;
@@ -582,6 +608,7 @@ bool direct_seg_legal(const Board& work, const RuleResolver& resolver,
     }
     for (const auto& z : work.planes) {
         if (z.net == net || z.layer != layer) continue;
+        if (z.refill) continue;  // derived copper: re-poured around new copper
         std::string cs;
         Coord need = resolver.requiredClearance(net, z.net, layer, ctx, &cs);
         if (!plane_seg_provably_far(s, z.poly, need + half_w, z.bbox_ptr(), z.index_ptr()))
@@ -715,7 +742,9 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
             if (o.net == net || o.layer != layer) continue;
             std::string cs;
             Coord need = resolver.requiredClearance(net, o.net, layer, ctx, &cs) + half_w;
-            if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need) return false;
+            if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need &&
+                !pad_seg_clear(o, s, need))
+                return false;
         }
         for (const auto& o : work.traces) {
             if (o.net == net || o.layer != layer) continue;
@@ -740,6 +769,7 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
         // verifier then rejects the commit, or worse, the same net stitches.
         for (const auto& z : work.planes) {
             if (z.net == net || z.layer != layer) continue;
+            if (z.refill) continue;  // derived copper: re-poured around new copper
             std::string cs;
             Coord need = resolver.requiredClearance(net, z.net, layer, ctx, &cs);
             if (!plane_seg_provably_far(s, z.poly, need + half_w, z.bbox_ptr(), z.index_ptr()))
@@ -776,6 +806,7 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
         }
         for (const auto& z : work.planes) {
             if (z.net == net || z.layer < lo || z.layer > hi) continue;
+            if (z.refill) continue;  // derived copper: re-poured around new vias
             std::string cs;
             Coord need = resolver.requiredClearance(net, z.net, z.layer, ctx, &cs);
             // A via barrel is a disc, not its bounding square: use the disc form

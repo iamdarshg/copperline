@@ -635,6 +635,11 @@ class KicadImport {
                 plane.poly = std::move(poly);
                 plane.island = zone_seq_++;
                 plane.routable = true;
+                // A KiCad fill is recomputed from the zone outline, so it is
+                // derived copper that yields to newly placed copper. See the
+                // PlaneZone::refill comment for the measurement that makes this
+                // the difference between a routeable board and a dead one.
+                plane.refill = true;
                 plane.refresh_bounds();  // cache the bbox once the polygon is final
                 b.planes.push_back(std::move(plane));
                 any = true;

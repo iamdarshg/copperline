@@ -91,6 +91,7 @@ bool SegLegalityCtx::segment_legal(const Segment& s, std::string* why) const {
     // always re-verify clean, even for odd-nm widths.
     for (const auto& z : board.planes) {
         if (z.net == net || z.net == exempt_net || z.layer != layer) continue;
+        if (z.refill) continue;  // derived copper: re-poured around new copper
         Coord c = cc.get(z.net, layer);
         __int128 rhs = (__int128)2 * c + width_nm;
         if (s.bounds().expanded(c + hw).intersects(z.bounds())) {

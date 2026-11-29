@@ -203,8 +203,10 @@ const HierarchyCache::Snapshot& HierarchyCache::snapshot_for(const Board& board)
             if (in_span) s.obstacles.push_back({raw, l.id, v.net});
         }
     }
-    for (const auto& z : board.planes)
+    for (const auto& z : board.planes) {
+        if (z.refill) continue;  // derived copper: re-poured around new copper
         s.obstacles.push_back({z.bounds(), z.layer, z.net});
+    }
     cached_ = std::move(s);
     cached_key_ = key;
     return cached_;

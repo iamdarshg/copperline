@@ -205,6 +205,33 @@ struct PlaneZone {
     int island = 0;
     bool routable = true;
 
+    // True when `poly` is a FILL SNAPSHOT rather than authored copper: the
+    // importer read it out of a KiCad `(filled_polygon ...)`, which KiCad
+    // recomputes from the zone outline on every `Fill All Zones`. Such a fill
+    // occupies all not-yet-used space and automatically keeps its own clearance
+    // to copper on other nets, so it is DERIVED copper -- it YIELDS where new
+    // copper lands and is re-poured around it.
+    //
+    // Treating it as immovable instead is what made real boards unrouteable.
+    // Measured on drone-arm main (6 layers, 279 islands, the four large fills
+    // at 17,355 / 16,801 / 5,024 / 1,457 vertices): the fills cover 93.1% of
+    // F.Cu and 95.1% of B.Cu, so the area where a 0.15 mm signal trace is legal
+    // collapsed to 1.1% of F.Cu and 0.6% of B.Cu. The board is full of evidence
+    // that this is a modelling error rather than a property of the design --
+    // 563 signal traces are routed on F.Cu and NOT ONE of them overlaps a
+    // foreign pour (0 of 710 across all layers), and 0 of 679 pads and 0 of 401
+    // vias sit inside a foreign pour, while 304 vias sit inside their OWN pour.
+    // That is exactly what a post-refill board looks like.
+    //
+    // Consequence for the router: a refill zone is not a clearance obstacle for
+    // new copper (see the foreign-pour loops in sparse_graph/simplify/
+    // via_bundle/diffpair/hierarchy), and the verifier does not flag new copper
+    // against it because the re-pour removes that copper by construction.
+    // Authored/hand-built zones leave this false and stay hard obstacles, which
+    // is what `tests/test_formats.cpp foreign_pour_blocks_and_clearance_enforced`
+    // exercises.
+    bool refill = false;
+
     // Rectangle bounds of `poly`.
     //
     // This is called from every plane-predicate hot path (graph edge legality,

@@ -40,6 +40,7 @@ bool pair_segment_legal(const Board& board, const RuleResolver& resolver, NetId 
     }
     for (const auto& z : board.planes) {
         if (z.net == net || z.net == sibling || z.layer != layer) continue;
+        if (z.refill) continue;  // derived copper: re-poured around new copper
         Coord c = resolver.requiredClearance(net, z.net, layer, ctx, &cs);
         __int128 rhs = (__int128)2 * c + width_nm;
         if (s.bounds().expanded(c + hw).intersects(z.bounds())) {
@@ -110,6 +111,7 @@ bool pair_via_legal(const Board& board, const RuleResolver& resolver, NetId net,
     }
     for (const auto& z : board.planes) {
         if (z.net == net || z.net == sibling) continue;
+        if (z.refill) continue;  // derived copper: re-poured around new copper
         if (z.layer < std::min(vv.top_layer, vv.bottom_layer) ||
             z.layer > std::max(vv.top_layer, vv.bottom_layer))
             continue;

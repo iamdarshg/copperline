@@ -1,6 +1,0 @@
-set pagination off
-set print elements 0
-catch throw
-run
-bt 30
-quit

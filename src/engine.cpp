@@ -1216,6 +1216,17 @@ RouteReport RouterEngine::run() {
                 bool sa = last_epoch[a] < epoch - 1;
                 bool sb = last_epoch[b] < epoch - 1;
                 if (sa != sb) return sa > sb;
+                // Never-tried tasks go before retries. Without this tier the
+                // batch alternates between two pools of failing tasks and a
+                // task late in the order can go a whole run without a single
+                // attempt: p6 attempted 30 of 91 tasks across 13 epochs and
+                // reported 61 "unattempted". fail_count is zero until a task's
+                // first attempt, so this is exactly "has it ever been tried".
+                bool fa = a >= 0 && a < static_cast<int>(fail_count.size()) &&
+                          fail_count[a] == 0;
+                bool fb = b >= 0 && b < static_cast<int>(fail_count.size()) &&
+                          fail_count[b] == 0;
+                if (fa != fb) return fa;
                 // Issue #1: centre-out eligibility is structural, not just a
                 // difficulty bonus. Deeper fine-pitch tasks order before
                 // shallower ones so outer-ring routing cannot leapfrog a
@@ -1684,7 +1695,24 @@ RouteReport RouterEngine::run() {
         if (recent_accept.size() > 4) recent_accept.erase(recent_accept.begin());
 
         if (arb.accepted.empty()) {
-            if (++stalled > kMaxStalledEpochs) break;
+            // The stall detector is a signal about the tasks being TRIED, not
+            // about the board. Breaking here while untried work remains is how
+            // a run used to report 61 of 91 tasks "unattempted": the batch kept
+            // replaying the same front-of-queue tasks, they kept failing, and
+            // five empty epochs ended the run with budget still on the clock.
+            // A task is untried while its failure count is still zero, so keep
+            // going as long as one exists; the deferral rule above keeps
+            // sinking the failing tasks until the batch reaches the untried
+            // ones.
+            bool untried_left = false;
+            for (int ti : remaining) {
+                if (ti < 0 || ti >= static_cast<int>(fail_count.size())) continue;
+                if (fail_count[ti] == 0) {
+                    untried_left = true;
+                    break;
+                }
+            }
+            if (!untried_left && ++stalled > kMaxStalledEpochs) break;
         } else {
             stalled = 0;
         }

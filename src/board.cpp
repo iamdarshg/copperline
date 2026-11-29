@@ -1265,6 +1265,9 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
             plane.layer = z.has("layer") ? resolve_layer(*z.find("layer"), board, "planes[]") : 0;
             plane.island = z.has("island") ? static_cast<int>(z.get_number("island", 0)) : 0;
             plane.routable = z.get_bool("routable", z.get_bool("usable", true));
+            // Derived-copper flag; see PlaneZone::refill. Defaults false so an
+            // authored/hand-built zone stays a hard obstacle.
+            plane.refill = z.get_bool("refill", false);
             const JsonValue* poly = z.find("polygon_mm");
             if (!poly) poly = z.find("polygon");
             if (poly && poly->is_array()) {
@@ -1547,6 +1550,7 @@ JsonValue board_to_json(const Board& board) {
         o["layer"] = static_cast<double>(z.layer);
         o["island"] = static_cast<double>(z.island);
         o["routable"] = z.routable;
+        o["refill"] = z.refill;
         JsonValue poly = JsonValue::array();
         for (const auto& p : z.poly) {
             JsonValue pt = JsonValue::array();

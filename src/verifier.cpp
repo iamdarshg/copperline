@@ -114,6 +114,10 @@ struct Element {
     // alone never fires for it; the grid is what keeps the clearance query
     // proportional to local geometry instead of all ~17k pour edges.
     const PlaneIndex* idx = nullptr;
+    // kPlane only: derived copper (a KiCad fill snapshot). Still counts for
+    // connectivity, never sources a clearance violation -- the re-pour removes
+    // it around whatever we commit. See PlaneZone::refill.
+    bool refill = false;
 };
 
 Rect elem_bounds(const Element& e) {
@@ -1084,6 +1088,12 @@ std::vector<Element> collect_elements(const Board& board) {
     // Issue #16: declared pours are fixed copper. Same-net contact counts
     // toward connectivity (valid island contact satisfies the net);
     // foreign-net pours participate in clearance like any other copper.
+    // Exception: a refill zone is DERIVED copper -- KiCad recomputes it from
+    // the zone outline, so it is re-poured around copper we commit and can never
+    // be the party that is too close to it. It still participates in
+    // CONNECTIVITY (a pad joined to its own net's refill zone is connected, and
+    // the island stitching below still unites its declared islands), but it is
+    // skipped for clearance. See PlaneZone::refill for the measurement.
     for (const auto& z : board.planes) {
         Element e;
         e.kind = Element::Kind::kPlane;
@@ -1093,6 +1103,7 @@ std::vector<Element> collect_elements(const Board& board) {
         e.plane_id = z.id;
         e.plane_island = z.island;
         e.poly = &z.poly;
+        e.refill = z.refill;
         if (z.bounds_valid) {
             e.box = z.cached_bounds;
             e.has_box = true;
@@ -1195,6 +1206,11 @@ bool BoardVerifier::has_local_violation(const Board& board,
             if (pair_declared(board, a.net, b.net)) continue;
             if (!elem_layer_overlap(a, b)) continue;
             if (!elem_bounds(b).intersects(wide)) continue;
+            // A refill pour is re-poured around copper, so it cannot be the
+            // party that is too close. Skipping here (rather than inside
+            // elem_gap_ok) keeps same-net refill contacts counting for
+            // connectivity, which is checked elsewhere.
+            if (a.refill || b.refill) continue;
             if (!elem_gap_ok(a, b, need_for(a.net, b.net))) return true;
         }
     }
@@ -1567,6 +1583,10 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             // verify_one_pair enforces the gap exactly below.
             if (pair_declared(board, a.net, b.net)) continue;
             if (!elem_layer_overlap(a, b)) continue;
+            // A refill pour is derived copper: the zone is re-poured around
+            // whatever we commit, so it never sources a clearance violation.
+            // See PlaneZone::refill.
+            if (a.refill || b.refill) continue;
             const auto& need_src = need_for(a.net, b.net);
             Coord need = need_src.first;
             const std::string& source = need_src.second;

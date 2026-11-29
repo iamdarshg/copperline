@@ -494,8 +494,11 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
     }
     // Issue #16: foreign pours are obstacles with exact polygon legality;
     // own-net pours are connectable copper, never obstacles.
+    // A refill zone (KiCad fill snapshot) is DERIVED copper: it is re-poured
+    // around whatever we commit, so it must not narrow the search space. See
+    // PlaneZone::refill.
     for (const auto& z : committed.planes) {
-        if (z.net == net || z.net == exempt_net) continue;
+        if (z.net == net || z.net == exempt_net || z.refill) continue;
         const NetInfo* on = committed.find_net(z.net);
         std::string nm = on ? on->name : "?";
         push_obstacle(z.bounds(), z.layer, clearance_to(z.net, z.layer) + half_w, z.net,

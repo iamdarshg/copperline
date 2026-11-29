@@ -22,3 +22,7 @@ bench/_*.py
 bench/_*.kicad_pcb
 bench/out/
 bench/perf/out/
+
+# bench scratch probes (underscore prefix = throwaway investigation tooling)
+bench/_*
+bench/*.exe
