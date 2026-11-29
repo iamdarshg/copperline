@@ -1068,7 +1068,46 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         return g;
     };
     auto build_graph = [&](const std::vector<Point>* clip, Coord half) {
-        return build_graph_with(clip, half, eff_budget);
+        // Wall-clock degradation ladder: a deterministic, strictly shrinking
+        // sequence keyed by how much of the route budget is already spent.
+        // Only ever SHRINKS eff_budget, so a wide graph early in the run is
+        // untouched and nothing already correct changes.
+        //
+        // Why: graph construction dominates at board scale. Measured on
+        // drone-arm main (6 layers, 279 pour islands, 679 terminals) a 600 s
+        // run spent gb_edges_ms 310-502 s building 88M-140M K-nearest edges
+        // while A* consumed only 1-2 s of expansions, and it reached the
+        // deadline with 69 of 72 failed tasks never attempted at all
+        // (`candidate_count=0`, `expansions=0`). A task that is never
+        // attempted cannot be routed; a narrower graph can still route it,
+        // and a miss there is followed by the last-resort rebuild that a wide
+        // first attempt would have provided anyway. So shrinking as time runs
+        // out is strictly better than running out of time mid-queue.
+        //
+        // Thresholds are ABSOLUTE remaining wall clock so the shape of a run
+        // does not depend on the budget it started with: always open wide,
+        // then contract. Each step is roughly half the previous cost
+        // (measured per build: 384/16 = 340 ms, 192/10 = 176 ms,
+        // 128/8 = 156 ms, 64/6 = 91 ms).
+        SparseGraphBudget b = eff_budget;
+        if (astar_cfg.deadline != std::chrono::steady_clock::time_point::max()) {
+            const double left_ms = std::chrono::duration<double, std::milli>(
+                                       astar_cfg.deadline -
+                                       std::chrono::steady_clock::now())
+                                       .count();
+            SparseGraphBudget dl{384, 16};
+            if (left_ms <= 25000.0)
+                dl = SparseGraphBudget::minimal();
+            else if (left_ms <= 60000.0)
+                dl = SparseGraphBudget{128, 8};
+            else if (left_ms <= 120000.0)
+                dl = SparseGraphBudget{192, 10};
+            else if (left_ms <= 240000.0)
+                dl = SparseGraphBudget{256, 12};
+            if (dl.max_bases < b.max_bases) b.max_bases = dl.max_bases;
+            if (dl.k_nearest < b.k_nearest) b.k_nearest = dl.k_nearest;
+        }
+        return build_graph_with(clip, half, b);
     };
     auto pull_bias = [&](const SparseRoutingGraph& g,
                          const std::vector<Point>& path) {
@@ -1514,8 +1553,14 @@ bool via_legal(const Via& vv, const LegalView& v, const RuleResolver& resolver,
         }
     }
     // Issue #16: via barrels keep clearance from foreign pours on spanned layers.
+    // Refill pours are derived copper: KiCad recomputes the fill around newly
+    // committed copper, so a via committed here is not a violation, it is a
+    // hole the next Fill All Zones cut. Treating it as a wall rejected 43 of
+    // 79 A* successes per run on drone-arm main (reject reason
+    // "clearance:plane") while `segment_legal` already skipped the same pours.
     for (const auto& z : v.board.planes) {
         if (z.net == vv.net) continue;
+        if (z.refill) continue;
         if (z.layer < std::min(vv.top_layer, vv.bottom_layer) ||
             z.layer > std::max(vv.top_layer, vv.bottom_layer))
             continue;

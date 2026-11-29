@@ -274,9 +274,19 @@ std::string board_to_kicad_pcb(const Board& board) {
         os << "    (polygon (pts";
         for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
         os << "))\n";
-        os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
-        for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
-        os << "))\n  )\n";
+        // Refill zones are DERIVED copper: the fill we imported is a snapshot
+        // taken before this router added anything, so emitting it verbatim
+        // writes stale copper that overlaps the new traces and only KiCad's
+        // DRC would notice. Leaving the zone unfilled is the honest state --
+        // KiCad regenerates the fill from this same outline on Fill All Zones,
+        // which is exactly the semantic `PlaneZone::refill` encodes. Authored
+        // (non-refill) planes are real fixed copper and keep their fill.
+        if (!z->refill) {
+            os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
+            for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
+            os << "))\n";
+        }
+        os << "  )\n";
     }
 
     // ---- keepout rule areas ----

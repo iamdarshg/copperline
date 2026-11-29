@@ -112,6 +112,17 @@ JsonValue RouteReport::to_json() const {
     st["candidates_total"] = static_cast<double>(stats.candidates_total);
     st["candidates_accepted"] = static_cast<double>(stats.candidates_accepted);
     st["candidates_rejected"] = static_cast<double>(stats.candidates_rejected);
+    {
+        JsonValue rr = JsonValue::object();
+        for (const auto& kv : stats.reject_reasons)
+            rr[kv.first] = static_cast<double>(kv.second);
+        st["reject_reasons"] = rr;
+    }
+    {
+        JsonValue rs = JsonValue::array();
+        for (const auto& s : stats.reject_reason_samples) rs.as_array().push_back(JsonValue(s));
+        st["reject_reason_samples"] = rs;
+    }
     st["epochs"] = static_cast<double>(stats.epochs_count);
     st["deferred_retries"] = static_cast<double>(stats.deferred_retries);
     // Issue #10: hierarchical-guidance aggregates.
@@ -1593,6 +1604,22 @@ RouteReport RouterEngine::run() {
 
         std::vector<char> in_batch(tasks.size(), 0);
         for (int ti : batch_idx) in_batch[ti] = 1;
+        // Bucket the arbiter verdicts so the report can say WHICH gate is
+        // throwing work away. Long detail (the offending net pair, the
+        // clearance that failed) is useless in aggregate and would bloat the
+        // report; the prefix is what identifies the fix.
+        for (const auto& why : arb.reject_reason) {
+            const std::size_t colon = why.find(':');
+            const std::string bucket = colon == std::string::npos ? why : why.substr(0, colon);
+            report.stats.reject_reasons[bucket] += 1;
+            // Keep a few distinct full strings: the bucket names the gate, the
+            // string names the offending geometry.
+            if (report.stats.reject_reason_samples.size() < 24 &&
+                std::find(report.stats.reject_reason_samples.begin(),
+                          report.stats.reject_reason_samples.end(),
+                          why) == report.stats.reject_reason_samples.end())
+                report.stats.reject_reason_samples.push_back(why);
+        }
         std::map<int, std::string> reject_reason;
         for (std::size_t k = 0; k < arb.rejected.size(); ++k) {
             int ti = batch_idx[arb.rejected[k]];

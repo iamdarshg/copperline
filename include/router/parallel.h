@@ -379,6 +379,16 @@ struct RouteStats {
     int candidates_total = 0;
     int candidates_accepted = 0;
     int candidates_rejected = 0;
+    // Why the arbiter discarded accepted-by-A*-shape work. A run that finds
+    // N routes and commits a small fraction of them is bottlenecked here, not
+    // in A*: the histogram names the dominant cause instead of forcing a
+    // rebuild-and-guess cycle. Keyed by the reason prefix before ':' (so
+    // "illegal_overlap:<detail>" buckets as "illegal_overlap").
+    std::map<std::string, int> reject_reasons;
+    // A capped sample of the full reason strings, so a bucket like
+    // "illegal_overlap" can be diagnosed without a second rebuild. Distinct
+    // strings only, insertion order, hard cap keeps reports small.
+    std::vector<std::string> reject_reason_samples;
     int epochs_count = 0;
     // Second-wind passes: how many times repeatedly-failing tasks were
     // re-armed for a fresh set of attempts instead of being abandoned.

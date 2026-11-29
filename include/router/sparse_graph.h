@@ -51,6 +51,15 @@ struct SparseGraphBudget {
         b.k_nearest = kLastResortKNearest;
         return b;
     }
+    // Smallest useful graph: about one base per corridor node the search
+    // actually expands before it gives up. Used when the wall clock, not the
+    // board, is the binding constraint.
+    static SparseGraphBudget minimal() {
+        SparseGraphBudget b;
+        b.max_bases = 64;
+        b.k_nearest = 6;
+        return b;
+    }
     bool is_last_resort() const {
         return max_bases >= kLastResortMaxBases && k_nearest >= kLastResortKNearest;
     }
