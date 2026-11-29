@@ -803,6 +803,81 @@ __int128 plane_index_seg_dist2(const PlaneIndex& idx, const std::vector<Point>& 
     return best;
 }
 
+// Exact: does the segment touch the polygon (endpoint inside or edge crossing)?
+// Grid twin of `plane_seg_hits_poly`. Endpoint containment is answered by the
+// cell flags; a crossing can only involve an edge filed in a cell the segment's
+// bbox overlaps, so visiting those edges is complete.
+bool plane_index_seg_hits(const PlaneIndex& idx, const std::vector<Point>& poly,
+                          const Segment& s) {
+    if (poly.size() < 3) return false;
+    if (plane_index_contains(idx, poly, s.a) || plane_index_contains(idx, poly, s.b))
+        return true;
+    bool hit = false;
+    plane_index_for_each_edge(idx, poly, s.bounds(), [&](const Segment& e) {
+        if (!hit && seg_intersects_seg(s, e)) hit = true;
+    });
+    return hit;
+}
+
+// Exact nearest point ON the polygon boundary to `p`, served by the edge grid.
+// Semantics match `plane_poly_nearest` exactly: if p is inside, p itself is
+// returned; otherwise the closest boundary point, ties broken by the smaller
+// point (x then y).
+//
+// Why this exists: `plane_poly_nearest` is a linear scan of every edge, and
+// `nearest_plane_target` (src/route_tree.cpp) calls it once per terminal of a
+// plane-backed net. On drone-arm main the /GND net has 213 terminals and its
+// biggest island has 17,355 vertices, so one rebuild of that net's route tree
+// cost 740 ms and `regenerate_net` (run once per affected net per epoch) burned
+// 125 s of a 300 s budget. The grid makes it O(edges near p) instead.
+//
+// Ties: the linear form compares the ROUNDED candidate point lexicographically,
+// which is what makes it deterministic. This version reproduces that ordering by
+// carrying the candidate point alongside the squared distance and using the same
+// comparison, so both forms return bit-identical answers.
+Point plane_index_nearest(const PlaneIndex& idx, const std::vector<Point>& poly, Point p) {
+    if (poly.empty()) return p;
+    if (plane_index_contains(idx, poly, p)) return p;
+    __int128 best = -1;
+    Point out = poly[0];
+    auto consider = [&](const Segment& e) {
+        // Same projection the linear form uses, so the candidate point is
+        // identical, not merely equally distant.
+        __int128 vx = (__int128)e.b.x - e.a.x, vy = (__int128)e.b.y - e.a.y;
+        __int128 wx = (__int128)p.x - e.a.x, wy = (__int128)p.y - e.a.y;
+        __int128 len2 = vx * vx + vy * vy;
+        long double t = 0;
+        if (len2 != 0) {
+            t = (long double)(wx * vx + wy * vy) / (long double)len2;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
+        }
+        Point cand{static_cast<Coord>(llround((long double)e.a.x + t * (long double)vx)),
+                   static_cast<Coord>(llround((long double)e.a.y + t * (long double)vy))};
+        __int128 d = pt_seg_d2(p, e.a, e.b);
+        if (best < 0 || d < best || (d == best && cand < out)) {
+            best = d;
+            out = cand;
+        }
+    };
+    // Ring expansion, identical termination proof to plane_index_point_dist2:
+    // once the already-seen edges prove nothing closer can remain outside the
+    // searched box, stop. An empty ring is not an answer -- keep growing.
+    Coord radius = idx.cell;
+    for (int guard = 0; guard < 64; ++guard) {
+        const Rect area{p.x - radius, p.y - radius, p.x + radius, p.y + radius};
+        plane_index_for_each_edge(idx, poly, area, consider);
+        const Coord floor_d = std::max<Coord>(0, radius - idx.cell);
+        if (best >= 0 && best <= (__int128)floor_d * floor_d) break;
+        const bool whole = area.x1 <= idx.bounds.x1 && area.x2 >= idx.bounds.x2 &&
+                           area.y1 <= idx.bounds.y1 && area.y2 >= idx.bounds.y2;
+        if (whole) break;
+        radius *= 2;
+    }
+    if (best < 0) return plane_poly_nearest(poly, p);  // degenerate geometry
+    return out;
+}
+
 bool plane_seg_provably_far(const Segment& s, const std::vector<Point>& poly,
                             Coord need, const Rect* bbox,
                             const PlaneIndex* idx) {

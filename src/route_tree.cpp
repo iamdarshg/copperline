@@ -26,6 +26,11 @@ struct Elem {
     int plane_id = -1;  // planes only
     int plane_island = 0;
     const std::vector<Point>* poly = nullptr;  // planes only (board-owned)
+    // Edge grid for `poly` (planes only). Without it the connectivity pair loop
+    // walks every vertex of the island: /GND here has 213 terminals against a
+    // 277-island pour whose biggest island is 17,355 vertices, which made
+    // collect_net_copper cost 780 ms per rebuild.
+    const PlaneIndex* plane_idx = nullptr;
 };
 
 // Copper contact between two same-net elements. Planes join by declared
@@ -47,9 +52,10 @@ bool elem_touch(const Elem& a, const Elem& b) {
     auto seg_of = [](const Elem& e) -> const Segment& { return e.seg; };
     auto island_of = [](const Elem& e) { return e.plane_island; };
     auto poly_of = [](const Elem& e) { return e.poly; };
+    auto idx_of = [](const Elem& e) -> const PlaneIndex* { return e.plane_idx; };
     return conn::copper_touch_generic(a, b, is_plane, is_trace, lo_of, hi_of,
                                       layer_of, rect_of, seg_of, island_of,
-                                      poly_of, /*same_island_unites=*/true);
+                                      poly_of, idx_of, /*same_island_unites=*/true);
 }
 
 // All same-net elements (pads + traces + vias) with DSU roots.
@@ -101,6 +107,7 @@ NetCopper collect_net_copper(const Board& board, NetId net) {
         e.plane_id = z.id;
         e.plane_island = z.island;
         e.poly = &z.poly;
+        e.plane_idx = z.index_ptr();
         out.elems.push_back(e);
     }
     out.dsu = DSU(static_cast<int>(out.elems.size()));
@@ -256,7 +263,15 @@ bool nearest_plane_target(const Board& board, NetId net, Point src, LayerId src_
                 // must be evaluated to keep the documented tie-break exact.
             }
         }
-        Point entry = plane_poly_nearest(z.poly, src);
+        // Grid-served exact nearest point. Same answer as plane_poly_nearest
+        // (identical projection and tie-break), but only the edges near `src`
+        // are visited. This is the hot path for plane nets: /GND on drone-arm
+        // main is 213 terminals against a 17,355-vertex island, so the linear
+        // scan cost 740 ms per route-tree rebuild and regenerate_net burned
+        // 125 s of a 300 s budget on the same net every epoch.
+        const PlaneIndex* pidx = z.index_ptr();
+        Point entry = pidx != nullptr ? plane_index_nearest(*pidx, z.poly, src)
+                                      : plane_poly_nearest(z.poly, src);
         if (entry.x < 0 || entry.y < 0 || entry.x > board.width_nm ||
             entry.y > board.height_nm)
             continue;

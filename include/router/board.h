@@ -531,6 +531,21 @@ __int128 plane_index_rect_dist2(const PlaneIndex& idx, const std::vector<Point>&
 // distance instead of a boolean.
 __int128 plane_index_seg_dist2(const PlaneIndex& idx, const std::vector<Point>& poly,
                                const Segment& s);
+// Exact nearest point on the polygon boundary to `p`, via the grid. Same answer
+// as `plane_poly_nearest` (including its lexicographic tie-break), but it visits
+// only the edges near p instead of all of them. Required because
+// `nearest_plane_target` calls the linear form once per terminal of a
+// plane-backed net: /GND on drone-arm main has 213 terminals against a 17,355
+// vertex island, which cost 740 ms per route-tree rebuild and 125 s per run in
+// `regenerate_net`.
+Point plane_index_nearest(const PlaneIndex& idx, const std::vector<Point>& poly, Point p);
+// Exact: does the segment touch the polygon (endpoint inside, or an edge
+// crossing)? Grid twin of `plane_seg_hits_poly`, same answer. Needed by
+// connectivity: `collect_net_copper` re-pairs every same-net pad against every
+// same-net pour island, so the linear form walked all 17,355 vertices of the
+// biggest /GND island for each of 213 terminals.
+bool plane_index_seg_hits(const PlaneIndex& idx, const std::vector<Point>& poly,
+                          const Segment& s);
 
 // True when the segment is PROVABLY at least `need` away from the polygon.
 //

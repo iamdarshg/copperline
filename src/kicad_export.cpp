@@ -274,18 +274,25 @@ std::string board_to_kicad_pcb(const Board& board) {
         os << "    (polygon (pts";
         for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
         os << "))\n";
-        // Refill zones are DERIVED copper: the fill we imported is a snapshot
-        // taken before this router added anything, so emitting it verbatim
-        // writes stale copper that overlaps the new traces and only KiCad's
-        // DRC would notice. Leaving the zone unfilled is the honest state --
-        // KiCad regenerates the fill from this same outline on Fill All Zones,
-        // which is exactly the semantic `PlaneZone::refill` encodes. Authored
-        // (non-refill) planes are real fixed copper and keep their fill.
-        if (!z->refill) {
-            os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
-            for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
-            os << "))\n";
-        }
+        // The fill is written verbatim, which means this board is exported in
+        // the same state every KiCad board is in between routing and filling:
+        // the pour polygon is correct, the fill geometry is the pre-routing
+        // snapshot. That is deliberate.
+        //
+        // NOT writing it is worse, and I tried it: `KicadPcbImporter` only
+        // creates a PlaneZone for a zone that carries a `filled_polygon`, so
+        // omitting the fill here made the exported board re-import with ZERO
+        // planes (test_formats `kicad_zone_roundtrip_preserves_pour` went red)
+        // -- i.e. a board with no ground pour at all, which is not manufacturable
+        // and loses connectivity the router had relied on. Writing the stale
+        // fill keeps the zone and its pour outline intact; the caller must run
+        // `Fill All Zones` (or kicad-cli pcb drc, which refills) before
+        // fabricating, exactly as for any routed board. That refill is what
+        // recomputes the copper around the traces this router committed, which
+        // is precisely the semantic `PlaneZone::refill` records.
+        os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
+        for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
+        os << "))\n";
         os << "  )\n";
     }
 

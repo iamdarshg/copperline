@@ -149,9 +149,10 @@ inline bool verifier_touch_impl(const Element& a, const Element& b,
     auto seg_of = [](const Element& e) -> const Segment& { return e.seg; };
     auto island_of = [](const Element& e) { return e.plane_island; };
     auto poly_of = [](const Element& e) { return e.poly; };
+    auto idx_of = [](const Element& e) -> const PlaneIndex* { return e.idx; };
     return conn::copper_touch_generic(a, b, is_plane, is_trace, lo_of, hi_of,
                                       layer_of, rect_of, seg_of, island_of,
-                                      poly_of, same_island_unites);
+                                      poly_of, idx_of, same_island_unites);
 }
 }  // namespace conn_detail
 

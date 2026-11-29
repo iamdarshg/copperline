@@ -64,13 +64,25 @@ inline bool span_overlap(LayerId a_lo, LayerId a_hi, LayerId b_lo, LayerId b_hi)
 //   seg_of(const E&) -> const Segment& (traces)
 //   island_of(const E&) -> int (planes)
 //   poly_of(const E&) -> const std::vector<Point>* (planes, board-owned)
+//
+// `idx_of` is optional (defaults to nullptr for every element). It returns the
+// plane's edge grid, which turns the two plane-vs-copper hit tests below from
+// "walk all of the pour's vertices" into "walk the few edges near the query".
+// That matters because a real pour snakes around every pad: on drone-arm main
+// /GND has 213 terminals against a 277-island pour set whose largest island is
+// 17,355 vertices, so `collect_net_copper` re-paired 213 pads x 277 islands
+// through the linear predicate and cost 780 ms per rebuild -- 125 s of a 300 s
+// budget inside `regenerate_net`, which runs once per affected net per epoch.
+// Passing the grid here is sound because `plane_index_rect_hits` and
+// `plane_index_seg_hits` are exact twins of the linear forms (same answer, same
+// boundary convention), not approximations.
 template <typename E, typename IsPlaneFn, typename IsTraceFn, typename LoFn,
           typename HiFn, typename LayerFn, typename RectFn, typename SegFn,
-          typename IslandFn, typename PolyFn>
+          typename IslandFn, typename PolyFn, typename IdxFn>
 bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
                           IsTraceFn is_trace, LoFn lo_of, HiFn hi_of,
                           LayerFn layer_of, RectFn rect_of, SegFn seg_of,
-                          IslandFn island_of, PolyFn poly_of,
+                          IslandFn island_of, PolyFn poly_of, IdxFn idx_of,
                           bool same_island_unites = true) {
     (void)layer_of;  // spans (lo/hi) carry single-layer identity; kept for
                      // accessor symmetry across element stores.
@@ -95,17 +107,49 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
         // false is exact, not a heuristic. The rect accessor already returns the
         // plane's cached bounds for plane elements.
         if (!rect_of(a).intersects(rect_of(b))) return false;
+        // Both loops below are exact, and both are served by the plane edge grid
+        // when the caller supplies it (`idx_of`). This is the other half of the
+        // connectivity cost: the bbox gate above cannot fire between a
+        // board-covering pour and a small island sitting inside it, so the
+        // biggest /GND island (17,355 vertices) used to be walked against every
+        // other island's vertices -- 17,355 x 16,801 containment calls plus the
+        // same number of edge-pair intersections, for ONE pair. Indexed forms
+        // answer the identical question in O(edges near the query).
+        const PlaneIndex* pidx_a = idx_of(a);
+        const PlaneIndex* pidx_b = idx_of(b);
+        auto contains_in = [](const PlaneIndex* idx, const std::vector<Point>& poly,
+                              Point p) {
+            return idx != nullptr ? plane_index_contains(*idx, poly, p)
+                                  : plane_poly_contains(poly, p);
+        };
         for (const auto& p : *pa) {
-            if (plane_poly_contains(*pb, p)) return true;
+            if (contains_in(pidx_b, *pb, p)) return true;
         }
         for (const auto& p : *pb) {
-            if (plane_poly_contains(*pa, p)) return true;
+            if (contains_in(pidx_a, *pa, p)) return true;
         }
-        const std::size_t n = pa->size(), m = pb->size();
+        // Edge crossings: probe with whichever polygon is cheaper and let the
+        // other one's grid answer. `plane_index_seg_hits` is an exact twin of
+        // the linear hit test, so a crossing verdict is unchanged; and its
+        // endpoint-containment short-circuit can only agree, because a crossing
+        // edge with an endpoint inside the other polygon has already returned
+        // true from the loops above.
+        const std::vector<Point>& probe = (pa->size() <= pb->size()) ? *pa : *pb;
+        const std::vector<Point>& target = (pa->size() <= pb->size()) ? *pb : *pa;
+        const PlaneIndex* target_idx = (pa->size() <= pb->size()) ? pidx_b : pidx_a;
+        const std::size_t n = probe.size();
+        if (target_idx != nullptr) {
+            for (std::size_t i = 0; i < n; ++i)
+                if (plane_index_seg_hits(*target_idx, target,
+                                         {probe[i], probe[(i + 1) % n]}))
+                    return true;
+            return false;
+        }
+        const std::size_t m = target.size();
         for (std::size_t i = 0; i < n; ++i) {
             for (std::size_t j = 0; j < m; ++j) {
-                if (seg_intersects_seg({(*pa)[i], (*pa)[(i + 1) % n]},
-                                       {(*pb)[j], (*pb)[(j + 1) % m]}))
+                if (seg_intersects_seg({probe[i], probe[(i + 1) % n]},
+                                       {target[j], target[(j + 1) % m]}))
                     return true;
             }
         }
@@ -123,11 +167,15 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
         // this the predicates walk all 17k vertices of the largest island on
         // every query, which is what made connectivity checks the top cost.
         const Rect& plane_box = rect_of(pl);
+        const PlaneIndex* pidx = idx_of(pl);
         if (is_trace(other)) {
             if (!seg_of(other).bounds().intersects(plane_box)) return false;
+            if (pidx != nullptr)
+                return plane_index_seg_hits(*pidx, *poly, seg_of(other));
             return plane_seg_hits_poly(seg_of(other), *poly);
         }
         if (!rect_of(other).intersects(plane_box)) return false;
+        if (pidx != nullptr) return plane_index_rect_hits(*pidx, *poly, rect_of(other));
         return plane_rect_hits_poly(rect_of(other), *poly, &plane_box);
     }
     if (!span_overlap(lo_of(a), hi_of(a), lo_of(b), hi_of(b))) return false;
@@ -168,9 +216,10 @@ inline bool copper_touch_resolved(bool a_plane, bool b_plane, bool a_trace,
     auto seg_of = [](const View& e) -> const Segment& { return *e.seg; };
     auto island_of = [](const View& e) { return e.island; };
     auto poly_of = [](const View& e) { return e.poly; };
+    auto no_idx = [](const View&) -> const PlaneIndex* { return nullptr; };
     return copper_touch_generic(va, vb, is_plane, is_trace, lo_of, hi_of,
                                 layer_of, rect_of, seg_of, island_of, poly_of,
-                                same_island_unites);
+                                no_idx, same_island_unites);
 }
 
 }  // namespace conn
