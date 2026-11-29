@@ -280,12 +280,22 @@ EffectiveSearchBudget effective_budget_for_phase(
 
     // Issue #4: sparse-graph budgets per phase. OPEN/MID keep the legacy
     // 384/16 defaults for speed; dense boards spend more exploring
-    // alternatives; CLOSURE widens to the bounded last-resort scale (wide
-    // base set, K=64) so completeness, not the proximity-to-direct-segment
-    // cull, decides -- without the O(bases^2) blow-up of a truly uncapped
-    // base set on a large board.
+    // alternatives; CLOSURE widens to the bounded last-resort base scale so
+    // completeness, not the proximity-to-direct-segment cull, decides --
+    // without the O(bases^2) blow-up of a truly uncapped base set on a large
+    // board.
+    //
+    // Issue #38: CLOSURE's k is kLastResortRebuildK (16), NOT kLastResortKNearest
+    // (64). Measured on drone-arm main over the 33 connections the board leaves
+    // unresolved, graph+A* end to end: at 2048 bases k=16 already solves all 29
+    // that are solvable (k=24/32/40/64 solve the same 29) while costing 99 s
+    // versus 287 s at k=64 -- 2.9x the time for zero extra connections. At 2048
+    // bases the spacing is ~1.7mm, so 16 neighbours already span every congestion
+    // feature. The epoch ladder reaches CLOSURE at ep31 of 50 and the earlier
+    // k=64 value then spent ~300 s of the 600 s budget accepting NOTHING (dr1:
+    // ep31-49 all acc=0 at 16.3 s/epoch).
     static const std::size_t kGraphBases[4] = {384, 512, 1024, kLastResortMaxBases};
-    static const int kGraphK[4] = {16, 24, 32, kLastResortKNearest};
+    static const int kGraphK[4] = {16, 24, 32, kLastResortRebuildK};
     std::size_t want_bases = kGraphBases[lvl];
     int want_gk = kGraphK[lvl];
     if (caps.max_graph_bases > 0) {

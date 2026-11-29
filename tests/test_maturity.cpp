@@ -158,7 +158,17 @@ CT_TEST(maturity_graph_phase_escalation_and_caps_unaffected_by_scale) {
     CT_CHECK(bo.graph_k_nearest == 16);
     EffectiveSearchBudget bd = budget_for(dense, 1024, caps, false);
     CT_CHECK(bd.graph_max_bases > bo.graph_max_bases);
-    CT_CHECK(bd.graph_k_nearest > bo.graph_k_nearest);
+    // k escalates through MID/DENSE but NOT at CLOSURE: the widest base set
+    // already reaches every congestion feature at k=16 (measured: 2048 bases
+    // solves 29/33 connections at k=16, k=24, k=32, k=40 and k=64 alike, at 99 s
+    // versus 287 s), so paying k=64 there bought nothing and cost 2.9x.
+    // NOTE: this `dense` state resolves to phase_level 3 (CLOSURE), whose k is
+    // deliberately 16 -- see the kGraphK comment. So the assertion is not that k
+    // grows, but that it never exceeds the cheap last-resort rebuild value and
+    // that the widest phase still escalates BASES.
+    CT_CHECK(bd.graph_k_nearest >= bo.graph_k_nearest);
+    CT_CHECK(bd.graph_k_nearest <= kLastResortRebuildK);
+    CT_CHECK(bd.graph_k_nearest < kLastResortKNearest);
     // Board-scale depends only on the latch, not on the phase: even a
     // phase-CLOSURE (uncapped) want is clamped.
     EffectiveSearchBudget co = budget_for(open, 100, caps, true);

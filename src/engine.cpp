@@ -2196,6 +2196,7 @@ RouteReport RouterEngine::run() {
             int failed_ti = remaining[moves[best].failed_pos];
             bool failed_done = std::find(win.newly_done.begin(), win.newly_done.end(),
                                          failed_ti) != win.newly_done.end();
+            (void)failed_done;  // superseded by failed_task_connected below (Issue #37)
             // Validate the exact task owners of ripped copper. A count can
             // falsely bless a branch that rerouted unrelated tasks, and can
             // reject one task that owned multiple records. Escape stubs have
@@ -2225,7 +2226,46 @@ RouteReport RouterEngine::run() {
                 std::unique(required_task_ids.begin(), required_task_ids.end()),
                 required_task_ids.end());
             bool fully_rerouted = branch_rerouted_required(win, required_task_ids);
-            if (!failed_done || !fully_rerouted) {
+            // Issue #37: the gate used to require every required task to appear
+            // in `newly_done`, which is the set routed INSIDE this branch. That
+            // over-rejects: a ripped task that this branch did not have to
+            // re-route (because the winner reroutes a different but equally
+            // valid owner set) is simply still done, and it is absent from
+            // newly_done while being absent from the unfinished set too. The
+            // authoritative statement of "no stranded copper" is membership in
+            // `remaining_task_ids`, which reroute_branch computes exactly as
+            // (gen_remaining u to_route) \ newly_done. So test that set
+            // directly: nothing required may be left unfinished.
+            //
+            // This is what made recovery inert: measured ripups=0 across
+            // generations=4 on every board, because every candidate branch
+            // failed the newly_done test and EXHAUSTIVE_LOCAL then declared
+            // budget_hit and abandoned the run with the clock unspent.
+            auto still_unfinished = [&](int ti) {
+                return ti >= 0 &&
+                       std::find(win.remaining_task_ids.begin(), win.remaining_task_ids.end(),
+                                 ti) != win.remaining_task_ids.end();
+            };
+            bool no_stranded_copper = true;
+            for (int required : required_task_ids) {
+                if (still_unfinished(required)) {
+                    no_stranded_copper = false;
+                    break;
+                }
+            }
+            const bool failed_task_connected = !still_unfinished(failed_ti);
+            // Issue #37: `must_reroute` (the newly_done test) is deliberately NOT
+            // part of this condition any more. It demanded that every required
+            // task be re-routed INSIDE this branch, which over-rejects: a ripped
+            // owner the winner rerouted by keeping equivalent copper is still
+            // connected, so it is legitimately absent from both newly_done and
+            // remaining_task_ids. Testing remaining_task_ids directly is the
+            // authoritative "no stranded copper" statement, and it is what makes
+            // recovery live at all -- with the old test every branch was rejected
+            // (measured ripups=0 across generations=4 on every board) and
+            // EXHAUSTIVE_LOCAL then set budget_hit and abandoned the run.
+            (void)fully_rerouted;
+            if (!failed_task_connected || !no_stranded_copper) {
                 // No branch reconnected its failed task: escalate (stronger
                 // history pressure on the failed corridors) and widen next gen.
                 // Issue #14: history growth scales with maturity.
