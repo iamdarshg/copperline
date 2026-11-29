@@ -380,8 +380,14 @@ CT_TEST(route_timeout_covers_escape_preprocessing) {
     CT_CHECK(!report.failures.empty());
     CT_CHECK(report.failures.front().reason == "timeout");
     CT_CHECK(events.size() == 2);
-    CT_CHECK(events[0].get_string("event") == "preprocessing_timeout");
+    // Issue #33: the escape stage no longer aborts the whole run when its
+    // preprocessing deadline expires -- it reports that it hit the deadline and
+    // CONTINUES with the partial escape result (the pads it did not escape
+    // become ordinary routing tasks). The old event name and the absence of
+    // "continued" described behaviour that no longer exists.
+    CT_CHECK(events[0].get_string("event") == "escape_deadline_reached");
     CT_CHECK(events[0].get_string("phase") == "escape");
+    CT_CHECK(events[0].get_bool("continued", false));
     CT_CHECK(events[1].get_string("event") == "done");
     CT_CHECK(events[1].get_string("status") == "TIMEOUT");
 }

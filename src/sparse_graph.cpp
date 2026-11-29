@@ -813,7 +813,22 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
                 break;
             }
         }
-        if (bi < 0 || static_cast<std::size_t>(bi) >= node_of.size()) return -1;
+        // Issue #34: the base list is LOSSY -- the legal-centerline clamp
+        // above drops any base outside bounds().expanded(-half_w), and that is
+        // exactly where edge/connector pads sit. Returning -1 here meant the
+        // anchor silently vanished, dst_node_ became -1, and A* bailed at its
+        // validity gate WITHOUT EXPANDING A SINGLE NODE. Those tasks were then
+        // reported as "unreachable" with frontier_gap_mm=0 (the AStarResult
+        // default), which looked like "the search got to the goal and gave up"
+        // but was really "the search never ran". Restore the anchor instead:
+        // appending a base after the cap is safe because `bases` is not read
+        // after node creation and SparseNode::base is never consumed.
+        if (bi < 0) {
+            bi = static_cast<int>(bases.size());
+            bases.push_back(p);
+            node_of.emplace_back();
+        }
+        if (static_cast<std::size_t>(bi) >= node_of.size()) return -1;
         auto& per_layer = node_of[static_cast<std::size_t>(bi)];
         auto jt = per_layer.find(layer);
         if (jt != per_layer.end()) return jt->second;

@@ -34,14 +34,32 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
     int src = graph.src_node();
     const std::vector<int>& dsts = graph.dst_nodes();
     int dst = graph.dst_node();
-    if (src < 0 || dst < 0 || src >= n || dst >= n) {
+    if (src < 0 || src >= n) {
+        out.closest_goal_dist_nm = -1;  // never searched
         out.fail_reason = "unreachable";
         return out;
     }
+    // Issue #34: dst_node_ is dst_nodes_.front(), so a single bad entry there
+    // used to abort a multi-target search that still had reachable goals.
+    // Require only that SOME target is a valid node, and drop the invalid ids
+    // before they reach the heuristic (which indexes nodes()[d]).
+    std::vector<int> valid_dsts;
+    valid_dsts.reserve(dsts.size());
+    for (int d : dsts)
+        if (d >= 0 && d < n) valid_dsts.push_back(d);
+    if (valid_dsts.empty()) {
+        // Distinguish "never searched" (no usable goal node) from "searched
+        // and the frontier fell short". -1 nm means the former; the old
+        // default of 0 made a missing dst look like a zero-distance miss.
+        out.closest_goal_dist_nm = -1;
+        out.fail_reason = "unreachable";
+        return out;
+    }
+    dst = valid_dsts.front();
     // Multi-target (issue #4): any dst node completes the route. Membership
     // is by node id; dsts is tiny (<=8) so linear scan is cheapest.
     auto is_goal = [&](int node) {
-        for (int d : dsts)
+        for (int d : valid_dsts)
             if (node == d) return true;
         return false;
     };
@@ -83,7 +101,7 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
 
     auto heuristic = [&](int node) -> Coord {
         Coord best = std::numeric_limits<Coord>::max();
-        for (int d : dsts) {
+        for (int d : valid_dsts) {
             Coord h = manhattan(graph.nodes()[node].p, graph.nodes()[d].p);
             if (h < best) best = h;
         }
@@ -98,7 +116,7 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
 
     auto goal_dist = [&](int node) -> Coord {
         Coord best = std::numeric_limits<Coord>::max();
-        for (int d : dsts) {
+        for (int d : valid_dsts) {
             Coord h = manhattan(graph.nodes()[node].p, graph.nodes()[d].p);
             if (h < best) best = h;
         }

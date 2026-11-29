@@ -2034,8 +2034,16 @@ RouteReport RouterEngine::run() {
                 auto better_evidence = [](const CandidateRoute& a,
                                           const CandidateRoute& b) {
                     if (a.found != b.found) return a.found;
-                    if (a.closest_goal_dist_nm != b.closest_goal_dist_nm)
-                        return a.closest_goal_dist_nm < b.closest_goal_dist_nm;
+                    // Issue #34: a negative gap means A* never searched (no
+                    // usable src/dst node), which is the WEAKEST evidence, not
+                    // the strongest. Normalise before comparing so a
+                    // never-searched branch cannot masquerade as a near miss.
+                    const auto rank = [](Coord d) {
+                        return d < 0 ? std::numeric_limits<Coord>::max() : d;
+                    };
+                    const Coord ad = rank(a.closest_goal_dist_nm);
+                    const Coord bd = rank(b.closest_goal_dist_nm);
+                    if (ad != bd) return ad < bd;
                     return a.expansions > b.expansions;
                 };
                 for (int bi = 0; bi < branch_n; ++bi) {
