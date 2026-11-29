@@ -71,7 +71,11 @@ CT_TEST(maturity_easy_board_stays_open_and_cheap) {
     CT_CHECK_NEAR(b.weight_factor, 1.0, 1e-12);
     CT_CHECK(b.route_k == 1);
     CT_CHECK_NEAR(b.reservation_strength, 1.0, 1e-12);
-    CT_CHECK(b.batch_width == 8);
+    // The legacy small-board width is 8, but the memory bound of last resort
+    // sits beneath it: kPerCandidateBytes is now the MEASURED 136 MB per
+    // concurrent candidate, so the shipped 600 MB budget holds 4, not 8.
+    CT_CHECK(b.batch_width ==
+             std::min(8, static_cast<int>(kRouterMemoryBudgetBytes / kPerCandidateBytes)));
     CT_CHECK_NEAR(b.history_growth, 1.0, 1e-12);
     CT_CHECK(b.ripup_breadth == 1);
     CT_CHECK(b.recovery_branches == 2);
@@ -185,17 +189,18 @@ CT_TEST(maturity_batch_width_scales_with_backlog_and_is_memory_bounded) {
                                           16, -1.0, remaining)
             .batch_width;
     };
-    // Small/medium backlog keeps the legacy width 8: small-fixture schedules
-    // (and their pinned hashes) are untouched.
-    CT_CHECK(width_for(8, caps) == 8);
-    CT_CHECK(width_for(32, caps) == 8);
-    CT_CHECK(width_for(64, caps) == 8);
-    // Larger backlog widens toward the worker count, then the memory bound
+    // Large backlog widens toward the worker count, then the memory bound
     // (kRouterMemoryBudgetBytes / kPerCandidateBytes) and the explicit cap,
-    // whichever is smaller. Derived from the constant so the test tracks the
+    // whichever is smaller. Derived from the constants so the test tracks the
     // shipped budget instead of pinning a number.
     const int mem_bound = static_cast<int>(kRouterMemoryBudgetBytes / kPerCandidateBytes);
     CT_CHECK(mem_bound >= 1);
+    // Small/medium backlog wants the legacy width 8, but the memory bound of
+    // last resort still applies beneath it (it is 4 at the shipped 600 MB /
+    // 136 MB), so the expectation is the min, exactly as for the wider cases.
+    CT_CHECK(width_for(8, caps) == std::min(8, mem_bound));
+    CT_CHECK(width_for(32, caps) == std::min(8, mem_bound));
+    CT_CHECK(width_for(64, caps) == std::min(8, mem_bound));
     CT_CHECK(width_for(128, caps) == std::min(32, mem_bound));
     CT_CHECK(width_for(4096, caps) == std::min(64, mem_bound));
     MaturityCaps capped;

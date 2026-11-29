@@ -36,46 +36,86 @@ namespace copperline {
 // turns a single failing task into minutes of CPU, so the last-resort /
 // CLOSURE scale is bounded here instead of being unlimited.
 inline constexpr std::size_t kLastResortMaxBases = 2048;
+// The EPOCH escalation ceiling (kGraphK[3]); see kLastResortRebuildK below for
+// the shape an individual unreachable-fallback rebuild actually uses.
 inline constexpr int kLastResortKNearest = 64;
+
+// The per-task unreachable fallback REBUILDS the graph, so its shape is paid
+// once per failing task per attempt and must be priced in memory and wall
+// clock, not just connectivity. Measured on the 33 connections drone-arm main
+// leaves unresolved (same tasks, same board, graph + A* end to end):
+//
+//     shape     solved   total_ms  ms/solved
+//     2048/16    29/33     99.4s      3429
+//     2048/24    29/33    123.5s      4258
+//     2048/32    29/33    152.1s      5246
+//     2048/40    29/33    185.4s      6394
+//     2048/64    29/33    287.3s      9907
+//
+// Past k=16 the rebuild buys NOTHING and costs linearly. max_bases is the axis
+// that reconnects; k beyond the percolation floor only enlarges the edge set.
+// On the dev board (8 layers, 0.5mm-pitch BGA) the same comparison is starker:
+// 2048/16 builds 717k edges in 6.3s for 80 MB, while 2048/64 builds 2.28M
+// edges in 11.6-23s for 287-339 MB -- and an escape wave fans several of those
+// out to 8 workers simultaneously.
+inline constexpr int kLastResortRebuildK = 16;
 
 // Issue #35: minimum k_nearest for a CONNECTED exact graph on a real board.
 //
 // The sparse graph is a random geometric graph over the base set, so its
-// connectivity is governed by the mean degree -- which is what k_nearest sets,
-// not max_bases. Measured on the 33 connections drone-arm main leaves
-// unresolved (pristine board, so no congestion involved), solve count out of
+// connectivity is governed by the mean degree -- which is what k_nearest sets.
+// Measured on the 33 connections drone-arm main leaves unresolved (pristine
+// board, so no congestion involved), graph + A* end to end, solve count out of
 // 33 versus budget:
 //
-//     128/8    2      128/16   7      128/32  13      128/64  22
-//      64/64  18     2048/16  29     2048/64  29
+//     128/8    2      128/16   6      128/32  13      128/64  22
+//      64/64  17      384/16  12      512/16  14      512/24  16
+//    1024/16  21     1024/32  25     2048/16  29     2048/64  29
 //
-// k=8 sits at the 2-D percolation threshold and shatters the graph: the
-// recorded `frontier_gap_mm` for those tasks reproduces at {128,8} almost
-// exactly (net 50: recorded 65.675 mm versus 63.375 mm measured), and A* dies
-// after 3-56 expansions because its source component holds 3-11 nodes out of
-// ~400 while the largest component holds 185-291. Raising k costs LINEARLY and
-// reconnects; raising max_bases costs QUADRATICALLY and fragments further
-// (every extra base adds pairs that must still clear an intervening obstacle).
-// Measured per-solve cost: 64/64 = 53 ms, 128/64 = 97 ms, 2048/64 = 1259 ms.
+// Two facts drive this table, and they point in OPPOSITE directions:
 //
-// 32 is the safe floor: it lifts the 13/33 knee to 22-29/33 on every base
-// count measured, at 76-97 ms per solve. Callers may still ask for more; the
-// time-pressure ladder in build_graph must not go below it (that ladder used
-// to clamp k to 16 and then to 6, silently pinning whole board-scale runs to
-// the worst-connected setting while the report printed k=64).
-inline constexpr int kGraphPercolationK = 32;
+//  A. At a SMALL base count, k must be a large FRACTION of the base count.
+//     128 bases is ~11mm mean spacing on a 140x100mm board, so the 16 nearest
+//     neighbours of a node only reach a few cells and the graph shatters: A*
+//     dies after 3-56 expansions because its source component holds 3-11 nodes
+//     out of ~400 while the largest holds 185-291. The recorded
+//     `frontier_gap_mm` for those tasks reproduces at {128,8} almost exactly
+//     (net 50: recorded 65.675 mm versus 63.375 mm measured). k=8 sits at the
+//     2-D percolation threshold. Raising k here costs LINEARLY and reconnects:
+//     128/8 -> 128/64 takes 2 to 22 of 33.
+//
+//  B. At a LARGE base count, k=16 is already enough and MORE K BUYS NOTHING.
+//     2048 bases is ~1.7mm spacing, so 16 neighbours already span the board's
+//     congestion features. Measured at 2048 bases with the solve count held at
+//     29/33 for every k tried -- k=16 99.4s, k=24 123.5s, k=32 152.1s,
+//     k=40 185.4s, k=64 287.3s -- i.e. past k=16 the extra edges are pure cost.
+//     On the dev board (8 layers, 0.5mm-pitch BGA) the same comparison is
+//     starker: 2048/16 builds 717k edges in 6.3s for 80 MB while 2048/64
+//     builds 2.28M edges in 11.6-23s for 287-339 MB, and an escape wave fans
+//     several of those out to 8 workers simultaneously.
+//
+// So the floor is a FUNCTION of the base count, not a constant. A flat floor of
+// 32 (the first fix here) repaired (A) but then made every wide build pay 2-3x
+// for edges that changed no outcome.
+inline constexpr std::size_t kPercolationSmallBases = 512;
+inline constexpr int kPercolationKSmall = 32;
+inline constexpr int kPercolationKWide = 16;
+
+constexpr int graph_percolation_k(std::size_t max_bases) {
+    return max_bases <= kPercolationSmallBases ? kPercolationKSmall : kPercolationKWide;
+}
 
 struct SparseGraphBudget {
     std::size_t max_bases = 384;
     int k_nearest = 16;
     static SparseGraphBudget defaults() { return SparseGraphBudget{}; }
-    // Genuinely expanded last-resort scale: wide base set + wide K.
+    // Genuinely expanded last-resort scale: wide base set, percolation-floor K.
     // Consumed by the unreachable fallback in route_candidate_task /
     // build_portfolio before a task is declared unreachable.
     static SparseGraphBudget last_resort() {
         SparseGraphBudget b;
         b.max_bases = kLastResortMaxBases;
-        b.k_nearest = kLastResortKNearest;
+        b.k_nearest = kLastResortRebuildK;
         return b;
     }
     // Smallest useful graph: about one base per corridor node the search
@@ -87,8 +127,12 @@ struct SparseGraphBudget {
         b.k_nearest = 6;
         return b;
     }
+    // True when a graph at this shape is already the widest base set we build,
+    // so rebuilding it at last_resort() scale cannot add anything. Keyed on the
+    // REBUILD K (not the epoch escalation ceiling) so a 2048/16 request still
+    // counts as last-resort and does not trigger a redundant second build.
     bool is_last_resort() const {
-        return max_bases >= kLastResortMaxBases && k_nearest >= kLastResortKNearest;
+        return max_bases >= kLastResortMaxBases && k_nearest >= kLastResortRebuildK;
     }
 };
 

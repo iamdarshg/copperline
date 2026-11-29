@@ -1149,11 +1149,18 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
             else if (left_ms <= 240000.0)
                 dl_bases = 256;
             if (dl_bases < b.max_bases) b.max_bases = dl_bases;
-            // k is NOT part of the time ladder (see above). Only the floor
-            // below is enforced, so a caller that explicitly asked for a tiny k
-            // (tests, minimal()) keeps it.
-            if (b.k_nearest > 0 && b.k_nearest < kGraphPercolationK)
-                b.k_nearest = kGraphPercolationK;
+            // k is NOT part of the time ladder (see above). The floor is a
+            // FUNCTION of the resulting base count because the two axes trade
+            // against each other in opposite directions: a small base set needs
+            // a large fraction of it as K to stay connected (128/8 = 2 of 33,
+            // 128/64 = 22), while at 2048 bases k=16 already solves 29 of 33
+            // and every larger k only adds edges (2048/64 = 287s for the same
+            // 29). A caller that explicitly asked for a tiny k (tests,
+            // minimal()) keeps it.
+            if (b.k_nearest > 0) {
+                const int k_floor = graph_percolation_k(b.max_bases);
+                if (b.k_nearest < k_floor) b.k_nearest = k_floor;
+            }
         }
         return build_graph_with(clip, half, b);
     };
@@ -1581,7 +1588,17 @@ bool trace_legal(const TraceSeg& s, const LegalView& v, const RuleResolver& reso
         __int128 rhs = (__int128)2 * c + s.width_nm;
         Rect vr = Rect::from_center_size(vv.pos, vv.outer_d_nm, vv.outer_d_nm);
         if (!s.segment().bounds().expanded(c + hw).intersects(vr)) return true;
-        return (__int128)4 * seg_rect_dist2(s.segment(), vr) >= rhs * rhs;
+        // Square broadphase, then the DISC narrowphase -- the same order the
+        // verifier uses. A via's copper is an annulus, so its square bbox
+        // reaches outer_d/sqrt(2) on the diagonal where the copper reaches
+        // outer_d/2; that 0.207*outer_d of phantom corner copper is 0.124mm
+        // for a 0.60mm barrel against a typical need of 0.225mm, so requiring
+        // only the square rejects legal 45-degree approaches. Measured on
+        // drone-arm's 21 physical trace-via pairs that hit this: 20 phantom
+        // conflicts, 0 genuine ones, every one at exactly 45 degrees, and the
+        // predicted shortfall matched the measured one to 0.487nm.
+        if ((__int128)4 * seg_rect_dist2(s.segment(), vr) >= rhs * rhs) return true;
+        return via_disc_ok_seg(vv.pos, vv.outer_d_nm, s.segment(), s.width_nm, c);
     };
     if (v.extra_traces)
         for (const auto& t : *v.extra_traces)
@@ -1774,7 +1791,11 @@ bool candidates_conflict(const CandidateRoute& a, const CandidateRoute& b,
                 ta.layer > std::max(vb.top_layer, vb.bottom_layer))
                 continue;
             Rect vr = Rect::from_center_size(vb.pos, vb.outer_d_nm, vb.outer_d_nm);
-            if (!seg_ok_rect(ta.segment(), vr, c + ta.width_nm / 2)) return true;
+            if (seg_ok_rect(ta.segment(), vr, c + ta.width_nm / 2)) continue;
+            // Square broadphase failed; the via's real copper is the annulus,
+            // so re-test as a disc before declaring a conflict. See trace_legal.
+            if (via_disc_ok_seg(vb.pos, vb.outer_d_nm, ta.segment(), ta.width_nm, c)) continue;
+            return true;
         }
     }
     for (const auto& va : a.vias) {
@@ -1783,14 +1804,18 @@ bool candidates_conflict(const CandidateRoute& a, const CandidateRoute& b,
             if (tb.layer < std::min(va.top_layer, va.bottom_layer) ||
                 tb.layer > std::max(va.top_layer, va.bottom_layer))
                 continue;
-            if (!seg_ok_rect(tb.segment(), vra, c + tb.width_nm / 2)) return true;
+            if (seg_ok_rect(tb.segment(), vra, c + tb.width_nm / 2)) continue;
+            if (via_disc_ok_seg(va.pos, va.outer_d_nm, tb.segment(), tb.width_nm, c)) continue;
+            return true;
         }
         for (const auto& vb : b.vias) {
             bool overlap = !(vb.bottom_layer < std::min(va.top_layer, va.bottom_layer) ||
                              vb.top_layer > std::max(va.top_layer, va.bottom_layer));
             if (!overlap) continue;
             Rect vr = Rect::from_center_size(vb.pos, vb.outer_d_nm, vb.outer_d_nm);
-            if (!gap_ok_rect(vra, vr, c)) return true;
+            if (gap_ok_rect(vra, vr, c)) continue;
+            if (via_disc_ok_disc(va.pos, va.outer_d_nm, vb.pos, vb.outer_d_nm, c)) continue;
+            return true;
         }
     }
     return false;
