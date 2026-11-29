@@ -38,6 +38,33 @@ namespace copperline {
 inline constexpr std::size_t kLastResortMaxBases = 2048;
 inline constexpr int kLastResortKNearest = 64;
 
+// Issue #35: minimum k_nearest for a CONNECTED exact graph on a real board.
+//
+// The sparse graph is a random geometric graph over the base set, so its
+// connectivity is governed by the mean degree -- which is what k_nearest sets,
+// not max_bases. Measured on the 33 connections drone-arm main leaves
+// unresolved (pristine board, so no congestion involved), solve count out of
+// 33 versus budget:
+//
+//     128/8    2      128/16   7      128/32  13      128/64  22
+//      64/64  18     2048/16  29     2048/64  29
+//
+// k=8 sits at the 2-D percolation threshold and shatters the graph: the
+// recorded `frontier_gap_mm` for those tasks reproduces at {128,8} almost
+// exactly (net 50: recorded 65.675 mm versus 63.375 mm measured), and A* dies
+// after 3-56 expansions because its source component holds 3-11 nodes out of
+// ~400 while the largest component holds 185-291. Raising k costs LINEARLY and
+// reconnects; raising max_bases costs QUADRATICALLY and fragments further
+// (every extra base adds pairs that must still clear an intervening obstacle).
+// Measured per-solve cost: 64/64 = 53 ms, 128/64 = 97 ms, 2048/64 = 1259 ms.
+//
+// 32 is the safe floor: it lifts the 13/33 knee to 22-29/33 on every base
+// count measured, at 76-97 ms per solve. Callers may still ask for more; the
+// time-pressure ladder in build_graph must not go below it (that ladder used
+// to clamp k to 16 and then to 6, silently pinning whole board-scale runs to
+// the worst-connected setting while the report printed k=64).
+inline constexpr int kGraphPercolationK = 32;
+
 struct SparseGraphBudget {
     std::size_t max_bases = 384;
     int k_nearest = 16;

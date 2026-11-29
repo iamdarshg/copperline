@@ -1104,23 +1104,56 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         // then contract. Each step is roughly half the previous cost
         // (measured per build: 384/16 = 340 ms, 192/10 = 176 ms,
         // 128/8 = 156 ms, 64/6 = 91 ms).
+        //
+        // ISSUE #35 -- the ladder MUST NOT cut k_nearest below the graph's
+        // percolation threshold. It used to clamp BOTH axes, with a k ceiling of
+        // 16 at the widest step and 6 at the narrowest, so on a board-scale run
+        // (where the deadline is always within 240 s) NO build ever ran above
+        // k=16 -- even when the epoch budget asked for k=64. The report showed
+        // graph_k_nearest=64 while every graph was actually built at 16.
+        //
+        // WHY THAT IS FATAL, NOT JUST CONSERVATIVE: the graph is a random
+        // geometric graph over the sparse base set, and its connectivity is
+        // governed by the MEAN DEGREE, which is what k_nearest sets. Measured
+        // on the 33 tasks drone-arm main leaves unresolved (pristine board, no
+        // congestion), solve count out of 33 by budget:
+        //     128/8   2    128/16  7    128/32 13    128/64 22
+        //     64/64  18    2048/16 29   2048/64 29
+        // i.e. k=8 (the ladder's step at <=60 s, and the shipped board-scale
+        // default) sits right at the 2-D percolation threshold and shatters
+        // the graph into components: the recorded frontier gaps reproduce at
+        // {128,8} almost exactly (e.g. net 50: recorded 65.675 mm vs {128,8}
+        // 63.375 mm) and the source component is often 3-11 nodes out of ~400
+        // while the largest holds 185-291. Raising k linearly costs linearly
+        // and reconnects; raising max_bases mostly adds MORE blocked pairs per
+        // node (each pair must clear an intervening obstacle) so it costs
+        // quadratically and fragments further -- per-solve cost measured
+        // 64/64 = 53 ms, 128/64 = 97 ms, 2048/64 = 1259 ms.
+        //
+        // So: contract the base count under time pressure (that is a pure
+        // throughput/cost trade and it is safe), but never contract k below
+        // what the graph needs to stay connected.
         SparseGraphBudget b = eff_budget;
         if (astar_cfg.deadline != std::chrono::steady_clock::time_point::max()) {
             const double left_ms = std::chrono::duration<double, std::milli>(
                                        astar_cfg.deadline -
                                        std::chrono::steady_clock::now())
                                        .count();
-            SparseGraphBudget dl{384, 16};
+            std::size_t dl_bases = 384;
             if (left_ms <= 25000.0)
-                dl = SparseGraphBudget::minimal();
+                dl_bases = SparseGraphBudget::minimal().max_bases;
             else if (left_ms <= 60000.0)
-                dl = SparseGraphBudget{128, 8};
+                dl_bases = 128;
             else if (left_ms <= 120000.0)
-                dl = SparseGraphBudget{192, 10};
+                dl_bases = 192;
             else if (left_ms <= 240000.0)
-                dl = SparseGraphBudget{256, 12};
-            if (dl.max_bases < b.max_bases) b.max_bases = dl.max_bases;
-            if (dl.k_nearest < b.k_nearest) b.k_nearest = dl.k_nearest;
+                dl_bases = 256;
+            if (dl_bases < b.max_bases) b.max_bases = dl_bases;
+            // k is NOT part of the time ladder (see above). Only the floor
+            // below is enforced, so a caller that explicitly asked for a tiny k
+            // (tests, minimal()) keeps it.
+            if (b.k_nearest > 0 && b.k_nearest < kGraphPercolationK)
+                b.k_nearest = kGraphPercolationK;
         }
         return build_graph_with(clip, half, b);
     };
@@ -1581,7 +1614,20 @@ bool via_legal(const Via& vv, const LegalView& v, const RuleResolver& resolver,
     auto check_vs_net = [&](NetId other, const Rect& raw) -> bool {
         if (other == vsibling) return true;
         Coord c = cc.get(other, vv.top_layer);
-        return gap_ok_rect(vr, raw, c);
+        // Issue #36: square bbox is BROADPHASE ONLY; a via barrel is a disc
+        // (KiCad annulus). The square is the circumscribed box, so it reaches
+        // outer_d/sqrt(2) ~= 0.707*outer_d along the 45-degree diagonal where
+        // the true annulus reaches only 0.5*outer_d -- a 0.207*outer_d excess.
+        // For a 0.60 mm barrel that is 0.124 mm of phantom copper against a
+        // typical need of c + w/2 ~= 0.225 mm, i.e. the same order as the
+        // clearance itself. Square-only here therefore rejected legal barrels
+        // that the via-bundle planner (which tests the disc, src/via_bundle.cpp)
+        // and the independent verifier (square broadphase then disc exact,
+        // src/verifier.cpp) both accept. Same predicate order as the verifier:
+        // a square PASS is a valid sufficient condition (the disc is inscribed),
+        // and only a square FAIL falls through to the exact disc test.
+        if (gap_ok_rect(vr, raw, c)) return true;
+        return via_disc_ok_rect(vv.pos, vv.outer_d_nm, raw, c);
     };
     for (const auto& ko : v.board.keepouts) {
         if (!ko.keepout_blocks_via()) continue;  // wire/place-only keepout is not a via wall
@@ -1633,7 +1679,9 @@ bool via_legal(const Via& vv, const LegalView& v, const RuleResolver& resolver,
         Coord c = cc.get(t.net, t.layer);
         __int128 d2 = seg_rect_dist2(t.segment(), vr);
         Coord need = c + t.width_nm / 2;
-        return d2 >= (__int128)need * need;
+        // Issue #36: square broadphase, disc-vs-capsule exact (verifier order).
+        if (d2 >= (__int128)need * need) return true;
+        return via_disc_ok_seg(vv.pos, vv.outer_d_nm, t.segment(), t.width_nm, c);
     };
     for (const auto& t : v.board.traces)
         if (!check_trace(t)) {
@@ -1652,7 +1700,10 @@ bool via_legal(const Via& vv, const LegalView& v, const RuleResolver& resolver,
                          o.top_layer > std::max(vv.top_layer, vv.bottom_layer));
         if (!overlap) return true;
         Rect orr = Rect::from_center_size(o.pos, o.outer_d_nm, o.outer_d_nm);
-        return check_vs_net(o.net, orr);
+        // Issue #36: square broadphase, disc-vs-disc exact (verifier order).
+        if (check_vs_net(o.net, orr)) return true;
+        Coord c = cc.get(o.net, vv.top_layer);
+        return via_disc_ok_disc(vv.pos, vv.outer_d_nm, o.pos, o.outer_d_nm, c);
     };
     for (const auto& o : v.board.vias)
         if (!check_via(o)) {
