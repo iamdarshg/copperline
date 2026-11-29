@@ -195,7 +195,17 @@ WidthDetails CurrentCapacitySystem::width_details(const NetInfo& net, const Boar
         }
     }
     d.model = "board_default";
-    d.width_nm = board.defaults.trace_width_nm;
+    // Hard minimum, NOT the interactive default. KiCad's net-class
+    // `track_width` is only the width its interactive router starts at; the
+    // DRC constraint is design_settings.rules.min_track_width, which real
+    // boards routinely set below it (0.08mm vs a 0.10mm class default on the
+    // dev board, 0.10 vs 0.15 on the SDR). Enforcing the interactive default
+    // as a minimum reported thousands of phantom width violations on boards
+    // KiCad's own DRC passes clean. The router still PREFERS wider copper --
+    // that is `pref_width`, not this.
+    d.width_nm = board.defaults.min_track_width_nm > 0
+                     ? board.defaults.min_track_width_nm
+                     : board.defaults.trace_width_nm;
     return d;
 }
 
@@ -226,7 +236,8 @@ Coord CurrentCapacitySystem::required_min_width(const NetInfo& net, const BoardD
         }
     }
     source = "board_default";
-    return def.trace_width_nm;
+    // See width_details(): the hard DRC floor, not the interactive default.
+    return def.min_track_width_nm > 0 ? def.min_track_width_nm : def.trace_width_nm;
 }
 
 Coord CurrentCapacitySystem::required_min_width(const NetInfo& net, const Board& board,

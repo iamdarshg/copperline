@@ -1257,6 +1257,20 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
                 throw BoardError(InputKind::kRule, "clearance_mm must be >= 0");
             board.defaults.clearance_nm = mm_to_nm(v);
         }
+        // Hard DRC track-width floor. 0 means "unset" (fall back to
+        // trace_width_mm), so it is accepted as-is rather than rejected.
+        if (def->has("min_track_width_mm")) {
+            const double v = def->get_number("min_track_width_mm", 0.0);
+            if (v < 0)
+                throw BoardError(InputKind::kRule, "min_track_width_mm must be >= 0");
+            board.defaults.min_track_width_nm = mm_to_nm(v);
+        }
+        // DRC acceptance tolerance (see BoardDefaults::max_error_nm).
+        if (def->has("max_error_mm")) {
+            const double v = def->get_number("max_error_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "max_error_mm must be >= 0");
+            board.defaults.max_error_nm = mm_to_nm(v);
+        }
         need_pos("via_outer_mm", board.defaults.via_outer_nm);
         need_pos("via_hole_mm", board.defaults.via_hole_nm);
         if (def->has("default_current_a")) {
@@ -1526,6 +1540,8 @@ JsonValue board_to_json(const Board& board) {
     {
         JsonValue d = JsonValue::object();
         d["trace_width_mm"] = nm_to_mm(board.defaults.trace_width_nm);
+        d["min_track_width_mm"] = nm_to_mm(board.defaults.min_track_width_nm);
+        d["max_error_mm"] = nm_to_mm(board.defaults.max_error_nm);
         d["clearance_mm"] = nm_to_mm(board.defaults.clearance_nm);
         d["via_outer_mm"] = nm_to_mm(board.defaults.via_outer_nm);
         d["via_hole_mm"] = nm_to_mm(board.defaults.via_hole_nm);

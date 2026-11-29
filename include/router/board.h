@@ -378,7 +378,30 @@ struct NetInfo {
 
 struct BoardDefaults {
     Coord trace_width_nm = mm_to_nm(0.2);
+    // Hard DRC floor for track width, distinct from trace_width_nm. In KiCad
+    // the net class `track_width` is only the interactive-routing default, and
+    // the DRC constraint is design_settings.rules.min_track_width. Boards
+    // legitimately draw signal traces NARROWER than their interactive default:
+    // the dev board routes 0.09mm signals against a 0.10mm class default and an
+    // 0.08mm DRC floor, and the SDR uses 0.15mm against a 0.15mm default with a
+    // 0.10mm floor. Treating the interactive default as a hard minimum reported
+    // 376 and 9216 phantom width violations on boards that KiCad's own DRC
+    // passes, because the DRC floor was never imported at all.
+    // 0 = unset (no floor imported) -> fall back to trace_width_nm.
+    Coord min_track_width_nm = 0;
     Coord clearance_nm = mm_to_nm(0.15);
+    // DRC acceptance tolerance. KiCad's `design_settings.rules.max_error`
+    // (0.005mm on every real board here) is not a manufacture floor -- it is
+    // how far under a rule copper may sit before DRC *reports* it, because the
+    // geometry engine works in integer nm and the rule values are millimetres.
+    // Measured on the SDR: 12 of its 16 remaining hits were shortfalls of
+    // 1-8 nm (e.g. "0.099999mm below 0.100000mm" nine times), which KiCad's own
+    // DRC passes and ours flagged. Adopting the project's tolerance is what
+    // makes our verdict agree with KiCad's on all four boards instead of
+    // inventing marginal violations.
+    // 0 = no tolerance (exact), so programmatic boards and every unit test
+    // keep bit-exact behaviour.
+    Coord max_error_nm = 0;
     Coord via_outer_nm = mm_to_nm(0.6);
     Coord via_hole_nm = mm_to_nm(0.3);
     double default_current_a = 0.5;  // used only when a net has no current data

@@ -1124,6 +1124,102 @@ CT_TEST(kicad_project_clearance_and_defaults_roundtrip) {
     fs::remove(proj);
 }
 
+// KiCad 9 moved net classes OUT of the .kicad_pcb into the sibling .kicad_pro
+// under a TOP-LEVEL net_settings key. Every real board in this repo has ZERO
+// `(net_class ...)` blocks, so an importer that only reads the .pcb applies our
+// built-in defaults to every net. That produced 376 phantom width violations on
+// the dev board and 9216 on the SDR, against boards KiCad's own DRC passes.
+//
+// The values below are the ones that actually matter and that have DIFFERENT
+// answers from the interactive-routing default:
+//   * min_track_width is the DRC floor (0.08mm), NOT the class track_width
+//     (0.10mm) -- the dev board legitimately routes 0.09mm signal traces.
+//   * max_error (0.005mm) is the DRC acceptance tolerance, which is why a
+//     0.099999mm gap against a 0.100mm rule is not a violation in KiCad.
+//   * a class clearance WIDER than the board default (RF50 at 0.15 vs 0.089)
+//     is a real constraint on the nets that pattern-match into it.
+CT_TEST(kicad9_project_net_classes_and_hard_floors) {
+    namespace fs = std::filesystem;
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 1 \"RF_ANT\")\n"
+        "  (net 2 \"VCC_DDR\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (segment (start 1 1) (end 5 1) (width 0.09) (layer \"F.Cu\") (net 1))\n"
+        "  (footprint \"Test:P\" (layer \"F.Cu\") (at 5 5)\n"
+        "    (property \"Reference\" \"U1\" (at 0 0 0))\n"
+        "    (pad \"1\" smd circle (at 0 0) (size 1 1)\n"
+        "      (layers \"F.Cu\") (net 1))\n"
+        "  )\n"
+        ")\n";
+    // Top-level net_settings (KiCad 9), a hard DRC floor, a tolerance, and a
+    // pattern that maps a BARE net name into a wider-clearance class.
+    static const char* kProj =
+        "{ \"board\": { \"design_settings\": { \"rules\": {"
+        "  \"min_track_width\": 0.08, \"min_clearance\": 0.089,"
+        "  \"max_error\": 0.005 } } },"
+        "  \"net_settings\": {"
+        "    \"classes\": ["
+        "      {\"name\": \"Default\", \"clearance\": 0.089, \"track_width\": 0.10,"
+        "       \"via_diameter\": 0.2, \"via_drill\": 0.1},"
+        "      {\"name\": \"RF50\", \"clearance\": 0.15, \"track_width\": 0.3}],"
+        "    \"netclass_patterns\": ["
+        "      {\"netclass\": \"RF50\", \"pattern\": \"RF_ANT\"}] } }";
+    const std::string base =
+        (fs::temp_directory_path() / "copperline_k9_rules_test").string();
+    const std::string pcb = base + ".kicad_pcb";
+    const std::string proj = base + ".kicad_pro";
+    {
+        std::ofstream f(pcb);
+        f << kPcb;
+    }
+    {
+        std::ofstream f(proj);
+        f << kProj;
+    }
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_file(pcb);
+    const Board& b = ir.board;
+    // Clearance, hard width floor and tolerance all adopted from the project.
+    CT_CHECK(b.defaults.clearance_nm == mm_to_nm(0.089));
+    CT_CHECK(b.defaults.min_track_width_nm == mm_to_nm(0.08));
+    CT_CHECK(b.defaults.max_error_nm == mm_to_nm(0.005));
+    // Via geometry from the Default class.
+    CT_CHECK(b.defaults.via_outer_nm == mm_to_nm(0.2));
+    CT_CHECK(b.defaults.via_hole_nm == mm_to_nm(0.1));
+    // The 0.09mm trace is legal against a 0.08mm floor even though the class
+    // default is 0.10mm -- the distinction this whole fix is about.
+    RuleResolver rules = RuleResolver::defaults_for(b);
+    ElectricalContext ctx;
+    std::string src;
+    const Coord need = rules.requiredTraceWidth(1, 0, ctx, &src);
+    CT_CHECK(need == mm_to_nm(0.08));
+    CT_CHECK(src == "board_default");
+    // The pattern matched RF_ANT into RF50 and lifted its clearance floor.
+    const NetInfo* rf = b.find_net_by_name("RF_ANT");
+    CT_CHECK(rf != nullptr);
+    CT_CHECK(rf->has_min_clearance);
+    CT_CHECK(rf->min_clearance_nm == mm_to_nm(0.15));
+    // A net that matches no pattern keeps no per-net floor.
+    const NetInfo* ddr = b.find_net_by_name("VCC_DDR");
+    CT_CHECK(ddr != nullptr);
+    CT_CHECK(!ddr->has_min_clearance);
+    // JSON round-trip preserves all three new rule values.
+    JsonValue j = board_to_json(b);
+    const JsonValue* d = j.find("defaults");
+    CT_CHECK(d != nullptr);
+    CT_CHECK_NEAR(d->get_number("min_track_width_mm", -1), 0.08, 1e-9);
+    CT_CHECK_NEAR(d->get_number("max_error_mm", -1), 0.005, 1e-9);
+    fs::remove(pcb);
+    fs::remove(proj);
+}
+
 // A zero minimum clearance is a legitimate design rule (flat_hierarchy
 // declares min_clearance 0); the loader must accept it instead of rejecting
 // the board as malformed.

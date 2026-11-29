@@ -329,6 +329,37 @@ inline bool pad_plane_far_indexed(const Terminal& t, const std::vector<Point>& p
     return static_cast<long double>(best) >= rhs * rhs;
 }
 
+// Distance from a pad's real copper to a via's annular disc (a barrel of
+// diameter `disc_d` centred at (cx, cy)). 0 when they touch or overlap.
+//
+// Why this exists: the verifier had exact shape branches for pad-vs-trace,
+// pad-vs-pour and pad-vs-pad, but NOT pad-vs-via, so pad-vs-via fell through to
+// the AABB paths and reported phantom violations. Measured on the SDR board
+// (Code-SDR-V2, KiCad DRC: 0 clearance violations) the box path produced 37
+// violations of the form "GND (pad, L0) and FPGA_VCCIO0_3V3 (via, L0) 0.005mm
+// below 0.100mm" -- all of them a pad whose bounding box reaches the via's
+// bounding box while the real copper does not. Pads on that board are circles
+// and ovals on a 0.5mm pitch, so the box corner overshoot is exactly the
+// phantom-copper effect the other shape branches were added to remove.
+inline double pad_disc_dist(const Terminal& t, double cx, double cy, double disc_d) {
+    using namespace padgeom_detail;
+    const std::vector<std::pair<double, double>> core = pad_core_outline(t);
+    const PadCore c = pad_core(t);
+    double d = 1e18;
+    if (core.size() == 1) {
+        d = point_seg_dist(core[0].first, core[0].second, cx, cy, cx, cy);
+    } else if (core.size() == 2) {
+        d = seg_seg_dist(core[0].first, core[0].second, core[1].first, core[1].second,
+                         cx, cy, cx, cy);
+    } else {
+        d = seg_poly_dist(core, cx, cy, cx, cy);
+    }
+    // Both radii are discs, so subtract them algebraically. A convex core plus
+    // a disc is exactly the Minkowski sum the model is built on, which makes
+    // this exact rather than an approximation.
+    return std::max(0.0, d - c.r - disc_d / 2.0);
+}
+
 // Edge-to-edge gap between two pads (0 when they touch or overlap).
 inline Coord pad_gap_nm(const Terminal& a, const Terminal& b) {
     using namespace padgeom_detail;

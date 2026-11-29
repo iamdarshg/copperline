@@ -253,6 +253,25 @@ bool elem_gap_ok(const Element& a, const Element& b, Coord need) {
         const Coord g = pad_gap_nm(*a.term, *b.term);
         return g >= need;
     }
+    // Issue #31 follow-up: pad vs via. Without this branch the pair fell
+    // through to the AABB paths and reported phantom violations wherever a
+    // pad's bounding box reached a via's bounding box. Measured on the SDR
+    // (KiCad DRC: 0 clearance violations) at 37 hits, all of the form
+    // "GND (pad, L0) and FPGA_VCCIO0_3V3 (via, L0) 0.005mm below 0.100mm".
+    // A pad is a convex core plus a disc and a via is a disc, so the exact
+    // separation is core-to-centre minus both radii.
+    if (a.term != nullptr && b.kind == Element::Kind::kVia) {
+        const double gap_nm = pad_disc_dist(
+            *a.term, static_cast<double>(b.via_pos.x),
+            static_cast<double>(b.via_pos.y), static_cast<double>(b.via_d));
+        return gap_nm + 0.5 >= need_d;
+    }
+    if (b.term != nullptr && a.kind == Element::Kind::kVia) {
+        const double gap_nm = pad_disc_dist(
+            *b.term, static_cast<double>(a.via_pos.x),
+            static_cast<double>(a.via_pos.y), static_cast<double>(a.via_d));
+        return gap_nm + 0.5 >= need_d;
+    }
     if (a_plane && b_plane) {
         if (!a.poly || !b.poly) return true;
         // Exact box gap first: when the cached bounding rects already prove the
@@ -1591,6 +1610,14 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             const auto& need_src = need_for(a.net, b.net);
             Coord need = need_src.first;
             const std::string& source = need_src.second;
+            // DRC acceptance tolerance: KiCad's max_error is how far under a
+            // rule copper may sit before DRC reports it (its geometry engine is
+            // integer-nm while rules are millimetres), NOT a manufacture floor.
+            // Adopting it makes our verdict agree with KiCad's on real boards
+            // without relaxing anything the design actually promises. 0 on
+            // programmatic boards keeps unit-test behaviour bit-exact.
+            if (board.defaults.max_error_nm > 0 && need > board.defaults.max_error_nm)
+                need -= board.defaults.max_error_nm;
             if (!elem_gap_ok(a, b, need)) {
                 const NetInfo* na = board.find_net(a.net);
                 const NetInfo* nb = board.find_net(b.net);

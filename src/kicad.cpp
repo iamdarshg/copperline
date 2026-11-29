@@ -11,9 +11,13 @@
 
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <numbers>
 #include <sstream>
+#include <string>
+#include <vector>
 
+#include "router/json.h"
 #include "router/sexpr.h"
 
 namespace copperline {
@@ -831,15 +835,43 @@ class KicadPcbImporterImpl : public BoardImporter {
         // file. KiCad demos with min_clearance 0 are not violated by 0.14mm
         // pad gaps; applying our 0.15mm default would report phantom DRC
         // errors on every one of them.
-        apply_project_clearance(path, r.board);
+        apply_project_rules(path, r.board);
         return r;
     }
 
-    // Read <base>.kicad_pro next to the board and adopt its clearance rule:
-    // the Default net class clearance when specified, else design_settings
-    // min_clearance. Best effort: a missing/malformed project keeps the
-    // board default and never fails the import.
-    static void apply_project_clearance(const std::string& board_path, Board& board) {
+    // Read <base>.kicad_pro next to the board and adopt the design's own rules.
+    // Best effort: a missing/malformed project keeps the board defaults and
+    // never fails the import.
+    //
+    // KiCad 9 moved net classes OUT of the .kicad_pcb: `(net_class ...)` blocks
+    // are gone (all four real boards in this repo have zero of them) and the
+    // classes live in the sibling project file under a **TOP-LEVEL**
+    // `net_settings` key, NOT under `board`. The previous version of this
+    // function looked them up inside `board`, so no class was ever adopted and
+    // every net ran on our built-in 0.15mm/0.2mm defaults. That produced
+    // thousands of phantom DRC violations on boards KiCad's own DRC passes
+    // (drone-arm main: 376 on the dev board, 9216 on the SDR -- pure width
+    // artefacts, since those boards legitimately route 0.09mm and 0.15mm).
+    //
+    // Four values are adopted, in this precedence order:
+    //   1. design_settings.rules.min_track_width  -> a HARD floor for every
+    //      net. This is the actual DRC constraint; the net class `track_width`
+    //      is only the interactive-routing default and is routinely wider.
+    //   2. design_settings.rules.min_clearance    -> board clearance default.
+    //   3. net_settings.classes[Default]          -> Default-class clearance
+    //      and via geometry (the class `track_width` is deliberately NOT used
+    //      as a minimum; see (1)).
+    //   4. net_settings.netclass_patterns         -> per-net min width and
+    //      min clearance, via KiCad's own pattern matching.
+    //
+    // Pattern semantics (KiCad 9): a pattern without a '/' is matched against
+    // the net name's last path component AND the full name; a pattern with a
+    // '/' is matched against the full path. '*' is a wildcard. Explicit
+    // per-class `track_width`/`clearance` values apply as net-class minimums
+    // only when the class is actually narrower than the board default, so a
+    // "Power" class at 0.3mm does not retroactively invalidate a thin signal
+    // trace on a DIFFERENT net.
+    static void apply_project_rules(const std::string& board_path, Board& board) {
         const std::size_t dot = board_path.find_last_of('.');
         if (dot == std::string::npos) return;
         const std::string proj = board_path.substr(0, dot) + ".kicad_pro";
@@ -847,34 +879,153 @@ class KicadPcbImporterImpl : public BoardImporter {
         if (!pf) return;
         std::ostringstream ps;
         ps << pf.rdbuf();
-        double clearance = -1.0;
+        std::string text = ps.str();
+        if (text.empty()) return;
+        JsonValue j;
         try {
-            const JsonValue j = parse_json(ps.str());
-            const JsonValue* b = j.find("board");
-            if (!b) return;
-            // Net class clearance wins when the project carries one.
-            if (const JsonValue* ns = b->find("net_settings")) {
-                if (const JsonValue* classes = ns->find("classes")) {
-                    for (const auto& c : classes->as_array()) {
-                        const double v = c.get_number("clearance", -1.0);
-                        if (v >= 0.0) {
-                            clearance = v;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (clearance < 0.0) {
-                if (const JsonValue* ds = b->find("design_settings")) {
-                    if (const JsonValue* rules = ds->find("rules")) {
-                        clearance = rules->get_number("min_clearance", -1.0);
-                    }
-                }
-            }
+            j = parse_json(text);
         } catch (...) {
             return;
         }
-        if (clearance >= 0.0) board.defaults.clearance_nm = mm_to_nm(clearance);
+        if (!j.is_object()) return;
+
+        // ---- (1) and (2): the hard DRC constraints. ----
+        double hard_min_width_mm = -1.0;
+        double min_clearance_mm = -1.0;
+        if (const JsonValue* b = j.find("board")) {
+            if (const JsonValue* ds = b->find("design_settings")) {
+                if (const JsonValue* rules = ds->find("rules")) {
+                    hard_min_width_mm = rules->get_number("min_track_width", -1.0);
+                    min_clearance_mm = rules->get_number("min_clearance", -1.0);
+                }
+            }
+        }
+
+        // ---- (3): net classes + patterns. ----
+        // DRC acceptance tolerance (design_settings.rules.max_error). See
+        // BoardDefaults::max_error_nm: this is the slack KiCad itself allows
+        // before reporting a marginal shortfall, not a manufacture floor.
+        if (const JsonValue* b2 = j.find("board")) {
+            if (const JsonValue* ds2 = b2->find("design_settings")) {
+                if (const JsonValue* r2 = ds2->find("rules")) {
+                    const double me = r2->get_number("max_error", 0.0);
+                    if (me > 0.0) board.defaults.max_error_nm = mm_to_nm(me);
+                }
+            }
+        }
+
+        struct ClassRules {
+            double clearance_mm = -1.0;
+            double via_dia_mm = -1.0;
+            double via_drill_mm = -1.0;
+        };
+        std::map<std::string, ClassRules> classes;
+        struct PatternRule {
+            std::string netclass;
+            std::string pattern;
+        };
+        std::vector<PatternRule> patterns;
+        if (const JsonValue* ns = j.find("net_settings")) {
+            if (const JsonValue* cs = ns->find("classes")) {
+                for (const auto& c : cs->as_array()) {
+                    const std::string name = c.get_string("name");
+                    if (name.empty()) continue;
+                    ClassRules r;
+                    r.clearance_mm = c.get_number("clearance", -1.0);
+                    r.via_dia_mm = c.get_number("via_diameter", -1.0);
+                    r.via_drill_mm = c.get_number("via_drill", -1.0);
+                    classes[name] = r;
+                }
+            }
+            if (const JsonValue* ps2 = ns->find("netclass_patterns")) {
+                for (const auto& p : ps2->as_array()) {
+                    PatternRule r;
+                    r.netclass = p.get_string("netclass");
+                    r.pattern = p.get_string("pattern");
+                    if (!r.netclass.empty() && !r.pattern.empty())
+                        patterns.push_back(std::move(r));
+                }
+            }
+        }
+
+        if (hard_min_width_mm >= 0.0)
+            board.defaults.min_track_width_nm = mm_to_nm(hard_min_width_mm);
+
+        // Resolve the Default class FIRST so its clearance can serve as the
+        // board default when design_settings is absent (older project files).
+        auto cls = [&](const std::string& n) -> const ClassRules* {
+            auto it = classes.find(n);
+            return it == classes.end() ? nullptr : &it->second;
+        };
+        if (min_clearance_mm < 0.0) {
+            if (const ClassRules* d = cls("Default")) min_clearance_mm = d->clearance_mm;
+        }
+        if (min_clearance_mm >= 0.0) board.defaults.clearance_nm = mm_to_nm(min_clearance_mm);
+        if (const ClassRules* d = cls("Default")) {
+            // Only adopt via geometry when the design actually specifies it;
+            // a 0 means "inherit", not "zero-sized via".
+            if (d->via_dia_mm > 0.0) board.defaults.via_outer_nm = mm_to_nm(d->via_dia_mm);
+            if (d->via_drill_mm > 0.0) board.defaults.via_hole_nm = mm_to_nm(d->via_drill_mm);
+        }
+
+        if (patterns.empty()) return;
+
+        // KiCad 9 pattern matching. `*` is the only wildcard; matching is
+        // case-sensitive on the net PATH, and a pattern without '/' applies to
+        // the leaf name (this is why the dev board lists bare names such as
+        // "VCC1V8_DVP" alongside full "/sheet/net" paths).
+        auto glob_match = [](const char* pat, const char* str) {
+            // Iterative wildcard match (no recursion: patterns are short but
+            // there are hundreds of nets).
+            const char* star = nullptr;
+            const char* mark = nullptr;
+            while (*str) {
+                if (*pat == '*') {
+                    star = pat++;
+                    mark = str;
+                } else if (*pat == *str) {
+                    ++pat;
+                    ++str;
+                } else if (star) {
+                    pat = star + 1;
+                    str = ++mark;
+                } else {
+                    return false;
+                }
+            }
+            while (*pat == '*') ++pat;
+            return *pat == '\0';
+        };
+        auto leaf_of = [](const std::string& name) -> std::string {
+            const std::size_t s = name.find_last_of('/');
+            return s == std::string::npos ? name : name.substr(s + 1);
+        };
+        for (auto& net : board.nets) {
+            const std::string leaf = leaf_of(net.name);
+            for (const auto& pr : patterns) {
+                const bool has_slash = pr.pattern.find('/') != std::string::npos;
+                const bool hit = has_slash
+                                     ? glob_match(pr.pattern.c_str(), net.name.c_str())
+                                     : (glob_match(pr.pattern.c_str(), leaf.c_str()) ||
+                                        glob_match(pr.pattern.c_str(), net.name.c_str()));
+                if (!hit) continue;
+                const ClassRules* r = cls(pr.netclass);
+                // Per-net width floors come from the HARD design rule only;
+                // the class track_width is an interactive default. What the
+                // class does contribute is its clearance: a class declaring a
+                // WIDER clearance than the board default is a real constraint
+                // on the nets that belong to it (e.g. RF50 at 0.15mm versus a
+                // 0.089mm default on the dev board).
+                if (r && r->clearance_mm > 0.0) {
+                    const Coord c = mm_to_nm(r->clearance_mm);
+                    if (!net.has_min_clearance || c > net.min_clearance_nm) {
+                        net.has_min_clearance = true;
+                        net.min_clearance_nm = c;
+                    }
+                }
+                break;  // first matching pattern wins, as in KiCad
+            }
+        }
     }
     ImportResult import_text(const std::string& text, const std::string& path) const {
         return KicadImport().run(text, path);
