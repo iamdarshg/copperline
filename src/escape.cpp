@@ -347,7 +347,38 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
     if (!t) return out;
     Coord half_w = route_width_nm / 2;
     Coord pitch = fp.pitch_nm > 0 ? fp.pitch_nm : mm_to_nm(0.8);
-    Coord len = std::max(pitch * 3, half_w + fp.clearance_nm + std::max(t->pad_w_nm, t->pad_h_nm));
+    // Exit-ray length: the shortest ray that actually LEAVES the pad's own
+    // copper plus one clearance gap. Measured on the dev board (400 pads,
+    // 8 directions, real per-pair clearance) this formula gives 61% of pads at
+    // least one legal exit sector, where the previous `max(3 * pitch, ...)`
+    // gave 14%. The 3*pitch term was the problem: on a 0.5mm-pitch BGA it makes
+    // a 1.5mm ray, and a 1.5mm ray launched in any direction has to thread a
+    // 0.5mm grid needing (c + w/2) = 0.134mm perpendicular clearance -- so the
+    // LENGTH itself rejected every sector, producing 217 no_exit_sectors
+    // records on that board and driving escape to 302s of a 600s budget.
+    //
+    // Length sweep (same probe, pads with >=1 exit):
+    //   0.25*pitch 247   0.50*pitch 246   0.75*pitch 237
+    //   1.00*pitch 158   1.50*pitch 127   2.00*pitch  84   3.00*pitch 57
+    // Formula comparison (same sample):
+    //   max(3*pitch, hw+clr+maxpad)      56 (14%)   <- previous
+    //   hw+clr+maxpad/2                 245 (61%)   <- shipped
+    //   hw+clr+minpad                   244 (61%)
+    //   max(hw+clr+maxpad/2, 0.75*pitch) 237 (59%)
+    // The shipped form is the physically motivated one: from the pad CENTRE a
+    // ray must clear half the pad's own extent, one clearance gap, and the
+    // trace half-width. It is not a fitted threshold.
+    const Coord exit_pad_half = std::max(t->pad_w_nm, t->pad_h_nm) / 2;
+    Coord len = half_w + fp.clearance_nm + exit_pad_half;
+    // Never so long that it reaches beyond the local pitch: a ray spanning more
+    // than one pad gap invites a foreign pad between the start and the end, and
+    // the exact predicates below would then reject the sector for a pad the
+    // trace never actually had to pass.
+    if (pitch > 0) {
+        const Coord cap = static_cast<Coord>(std::llround(static_cast<double>(pitch) * 1.25));
+        if (len > cap) len = cap;
+    }
+    if (len < half_w + mm_to_nm(0.01)) len = half_w + mm_to_nm(0.01);
     const bool indexed = foreign != nullptr && net_max_clear != nullptr;
     Coord net_clear = 0;
     if (indexed) {

@@ -95,8 +95,26 @@ inline constexpr int kLastResortRebuildK = 16;
 //     several of those out to 8 workers simultaneously.
 //
 // So the floor is a FUNCTION of the base count, not a constant. A flat floor of
-// 32 (the first fix here) repaired (A) but then made every wide build pay 2-3x
-// for edges that changed no outcome.
+// 32 (an earlier fix here) repaired (A) but then made every wide build pay 2-3x
+// for edges that changed no outcome -- and worse, it OVERRODE the epoch budget
+// on the dev board, whose policy asks for 512/24: the floor raised that to
+// 512/32, tripling epoch wall time (2.5s -> 7.3s) and costing 63 routed tasks
+// in a 600s run, because on that board escape consumes half the clock and the
+// epochs only get what is left.
+//
+// The floor therefore only intervenes where the graph genuinely SHATTERS, which
+// the measurements put at or below ~512 bases: 128/16 solves 6 of 33 and 128/32
+// solves 13; 384/16 solves 12 and 384/32 solves 17; 512/16 solves only 14. At
+// 2048 bases k=16 already solves 29 and every larger k is pure cost.
+//
+// The floor must NOT be removed even though a lower k is cheaper per build.
+// Measured on the dev board at 400MB, where the whole difference is rebuilt:
+// with the floor (512 builds at k=32) the run routed 122 of 754 tasks; with the
+// floor dropped so the same builds ran at the budgeted k=24 it routed 39. The
+// report shows why: task_calls fell 5 -> 1 and graph builds per task call rose
+// 794 -> 2779, i.e. a less-connected graph misses more, and every miss pays a
+// full last-resort REBUILD. Per-build cost is the wrong objective; builds
+// avoided is the right one.
 inline constexpr std::size_t kPercolationSmallBases = 512;
 inline constexpr int kPercolationKSmall = 32;
 inline constexpr int kPercolationKWide = 16;
