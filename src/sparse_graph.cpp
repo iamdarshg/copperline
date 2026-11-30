@@ -1224,26 +1224,135 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         // Reused across nodes (one allocation per layer instead of one per
         // node): identical contents and ordering.
         std::vector<std::pair<Coord, int>> near;
-        near.reserve(ids.size());
-        for (int i : ids) {
-            near.clear();
-            for (int j : ids) {
-                if (j == i) continue;
-                near.push_back({manhattan(g.nodes_[i].p, g.nodes_[j].p), j});
-            }
-            if (kNearest > 0 && static_cast<int>(near.size()) > kNearest) {
-                std::partial_sort(near.begin(), near.begin() + kNearest,
-                                  near.end());
-                near.resize(kNearest);
-            } else {
+        near.reserve(static_cast<std::size_t>(kNearest > 0 ? kNearest : 16) * 2);
+        if (kNearest <= 0) {
+            // Unbounded K (no cap): keep the exhaustive scan, there is nothing
+            // to prune. Same sort as before, so identical edges.
+            for (int i : ids) {
+                near.clear();
+                for (int j : ids) {
+                    if (j == i) continue;
+                    near.push_back({manhattan(g.nodes_[i].p, g.nodes_[j].p), j});
+                }
                 std::sort(near.begin(), near.end());
+                for (const auto& pr : near) {
+                    unsigned long long key = directed_key(i, pr.second);
+                    if (const DecidedEdge* hit = aligned_outcome.find(key)) {
+                        apply_edge(i, *hit);
+                    } else {
+                        try_edge(i, pr.second);
+                    }
+                }
             }
-            for (const auto& pr : near) {
-                unsigned long long key = directed_key(i, pr.second);
-                if (const DecidedEdge* hit = aligned_outcome.find(key)) {
-                    apply_edge(i, *hit);
-                } else {
-                    try_edge(i, pr.second);
+            edge_ctr = nullptr;
+            continue;
+        }
+        // EXACT K-nearest by ring expansion over a uniform grid.
+        //
+        // The exhaustive form pushed every same-layer node into `near` and
+        // partial_sorted it, i.e. O(n^2 log k) per layer per build: on the
+        // 8-layer dev board a single build holds 13601 nodes, so that is 185M
+        // distance computations BEFORE any legality probe. It dominated
+        // gb_edges_ms (measured 325-975 s of a 600 s budget across runs) while
+        // A* itself consumed well under a second.
+        //
+        // The grid version keeps the answer BIT-IDENTICAL, which the maze test
+        // requires, because it prunes only on a proven lower bound:
+        //   * cells are visited in Chebyshev rings around the query node;
+        //   * every node in ring r+1 is at manhattan distance >= r * cell
+        //     (the query sits inside its own cell, so a cell offset by r+1
+        //     along one axis is at least (r+1-1)*cell = r*cell away);
+        //   * the ring loop stops only once we hold k candidates AND the k-th
+        //     best distance is STRICTLY LESS than that bound, so no omitted
+        //     node can tie at the cutoff and no tie is broken differently.
+        // The retained set is the k smallest under the (distance, node id)
+        // comparator, which is exactly partial_sort's head, and it is sorted
+        // the same way at the end.
+        {
+            Coord gx1 = g.nodes_[ids[0]].p.x, gx2 = gx1;
+            Coord gy1 = g.nodes_[ids[0]].p.y, gy2 = gy1;
+            for (int i : ids) {
+                const Point& q = g.nodes_[i].p;
+                if (q.x < gx1) gx1 = q.x;
+                if (q.x > gx2) gx2 = q.x;
+                if (q.y < gy1) gy1 = q.y;
+                if (q.y > gy2) gy2 = q.y;
+            }
+            // Aim for ~4 nodes per cell: few enough that a ring usually
+            // contains k of them, dense enough that rings stay shallow.
+            const double want_cells =
+                static_cast<double>(ids.size()) / 4.0 + 1.0;
+            const double span_x = static_cast<double>(gx2 - gx1) + 1.0;
+            const double span_y = static_cast<double>(gy2 - gy1) + 1.0;
+            double side = std::sqrt(span_x * span_y / want_cells);
+            if (!(side > 1.0)) side = 1.0;
+            const Coord cell = static_cast<Coord>(side);
+            auto cx_of = [&](Coord x) {
+                return static_cast<int>((x - gx1) / cell);
+            };
+            auto cy_of = [&](Coord y) {
+                return static_cast<int>((y - gy1) / cell);
+            };
+            const int nx = cx_of(gx2) + 1;
+            const int ny = cy_of(gy2) + 1;
+            std::vector<std::vector<int>> buckets(
+                static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny));
+            for (int i : ids) {
+                buckets[static_cast<std::size_t>(cy_of(g.nodes_[i].p.y)) *
+                            static_cast<std::size_t>(nx) +
+                        static_cast<std::size_t>(cx_of(g.nodes_[i].p.x))]
+                    .push_back(i);
+            }
+            const int max_ring = std::max(nx, ny) + 1;
+            int cur = ids[0];
+            auto visit = [&](int cxi, int cyi) {
+                if (cxi < 0 || cxi >= nx || cyi < 0 || cyi >= ny) return;
+                const std::vector<int>& b =
+                    buckets[static_cast<std::size_t>(cyi) *
+                                static_cast<std::size_t>(nx) +
+                            static_cast<std::size_t>(cxi)];
+                for (int j : b)
+                    if (j != cur)
+                        near.push_back({manhattan(g.nodes_[cur].p, g.nodes_[j].p), j});
+            };
+            for (int i : ids) {
+                cur = i;
+                near.clear();
+                const int px = cx_of(g.nodes_[i].p.x);
+                const int py = cy_of(g.nodes_[i].p.y);
+                for (int r = 0; r <= max_ring; ++r) {
+                    if (r == 0) {
+                        visit(px, py);
+                    } else {
+                        for (int dx = -r; dx <= r; ++dx) {
+                            visit(px + dx, py - r);
+                            visit(px + dx, py + r);
+                        }
+                        for (int dy = -r + 1; dy <= r - 1; ++dy) {
+                            visit(px - r, py + dy);
+                            visit(px + r, py + dy);
+                        }
+                    }
+                    if (static_cast<int>(near.size()) >= kNearest) {
+                        std::partial_sort(near.begin(),
+                                          near.begin() + kNearest, near.end());
+                        near.resize(static_cast<std::size_t>(kNearest));
+                        // Ring r+1 nodes are all >= r * cell away. Only stop
+                        // on a STRICT margin so no cutoff tie is re-broken.
+                        if (near.back().first <
+                            static_cast<Coord>(r) * cell) {
+                            break;
+                        }
+                    }
+                }
+                std::sort(near.begin(), near.end());
+                for (const auto& pr : near) {
+                    unsigned long long key = directed_key(i, pr.second);
+                    if (const DecidedEdge* hit = aligned_outcome.find(key)) {
+                        apply_edge(i, *hit);
+                    } else {
+                        try_edge(i, pr.second);
+                    }
                 }
             }
         }
