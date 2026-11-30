@@ -262,10 +262,21 @@ struct EngineOptions {
     // s of a 150 s budget on drone-arm main, 98%) and every remaining task is
     // reported as `reason="timeout"` having never been attempted. Escape is
     // preprocessing: its job is to give dense pads an exit, not to route the
-    // board. 0.5 leaves the epochs at least half the wall clock; the exact
-    // split only decides where the cutoff lands, not correctness (any escape
-    // result is legal geometry, and the partial-plan path already exists).
-    double escape_deadline_fraction = 0.5;
+    // board.
+    //
+    // Issue #41: 0.15, not 0.5. Escape almost always runs until its cap rather
+    // than finishing early, so a large fraction converts directly into lost
+    // routing time. Measured on the 8-layer dev board, `--threads 8 --timeout
+    // 600 --memory-budget-mb 400`, identical in every other respect:
+    //
+    //   fraction 0.50 -> escape 304 s, tasks  56/756, connected  74
+    //   fraction 0.15 -> escape  92 s, tasks 113/762, connected 130
+    //
+    // i.e. the 212 s moved out of fan-out DOUBLED the routed tasks, while the
+    // 15% cap still escaped 304 of 361 pads -- it removed slack, not function.
+    // Any escape result is legal geometry and the partial-plan path already
+    // exists, so a shorter cap cannot break correctness.
+    double escape_deadline_fraction = 0.15;
     ProgressCallback progress;  // optional per-epoch NDJSON events
     bool enable_ripup = true;
     int max_ripup_generations = 6;
