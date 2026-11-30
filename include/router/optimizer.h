@@ -57,6 +57,13 @@ struct OptimizerOptions {
     // perpendicular stubs and verify+revert. OFF by default.
     bool hug = false;
     bool spread = false;
+    // Issue #38: how many candidates a windowed pass evaluates at once.
+    // 0 = derive from the host (previous behaviour). Pinned explicitly, the
+    // pass's COVERAGE no longer depends on the machine it runs on, and tests
+    // can force a small window. Note that coverage never depends on this for
+    // correctness -- rejected windows are resumed after the cursor -- only the
+    // amount of work per resume step.
+    int workers = 0;
 };
 
 struct OptimizerReport {

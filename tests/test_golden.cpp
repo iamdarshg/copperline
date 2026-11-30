@@ -578,6 +578,62 @@ CT_TEST(optimizer_hug_moves_parallel_segment) {
     CT_CHECK(v.verify(b, r, ctx).ok);
 }
 
+// Issue #38: the hug/spread scan must not stop after the first REJECTED
+// window. The board below fills the first window with a hug whose target is
+// blocked by a keepout (so every candidate in that window fails the
+// independent verifier) and puts one free hug candidate past `opt_workers`.
+// Before the cursor fix the pass evaluated only the first window, committed
+// nothing, and exited -- `applied` was 0 even though a legal move existed.
+CT_TEST(optimizer_hug_scans_past_a_rejected_window) {
+    Board b = test::base_2layer();
+    b.nets.push_back(test::make_net(0, "N0"));
+    b.nets.push_back(test::make_net(1, "N1"));
+    const Coord w = mm_to_nm(0.2);
+    // Both nets are connected C shapes, as in optimizer_hug_moves_parallel_segment.
+    test::add_terminal(b, 0, 2.0, 5.0, 0, 0.2);
+    test::add_terminal(b, 0, 2.0, 6.0, 0, 0.2);
+    b.traces.push_back({0, 0, {mm_to_nm(2.0), mm_to_nm(5.0)},
+                        {mm_to_nm(6.0), mm_to_nm(5.0)}, w});
+    b.traces.push_back({0, 0, {mm_to_nm(6.0), mm_to_nm(5.0)},
+                        {mm_to_nm(6.0), mm_to_nm(6.0)}, w});
+    b.traces.push_back({0, 0, {mm_to_nm(6.0), mm_to_nm(6.0)},
+                        {mm_to_nm(2.0), mm_to_nm(6.0)}, w});
+    test::add_terminal(b, 1, 12.0, 12.0, 0, 0.2);
+    test::add_terminal(b, 1, 12.0, 14.0, 0, 0.2);
+    b.traces.push_back({1, 0, {mm_to_nm(12.0), mm_to_nm(12.0)},
+                        {mm_to_nm(16.0), mm_to_nm(12.0)}, w});
+    b.traces.push_back({1, 0, {mm_to_nm(16.0), mm_to_nm(12.0)},
+                        {mm_to_nm(16.0), mm_to_nm(14.0)}, w});
+    b.traces.push_back({1, 0, {mm_to_nm(16.0), mm_to_nm(14.0)},
+                        {mm_to_nm(12.0), mm_to_nm(14.0)}, w});
+    // A small band just above net 0's y=5.0 run, clear of the x=6.0 vertical.
+    // Hugging that run upward lands inside it, so the first window cannot
+    // commit; net 1's shape is far away and free to hug.
+    Keepout band;
+    band.rect = Rect{mm_to_nm(2.5), mm_to_nm(5.35), mm_to_nm(5.5),
+                     mm_to_nm(5.65)};
+    band.reason = "test_band";
+    b.keepouts.push_back(band);
+    RuleResolver r = RuleResolver::defaults_for(b);
+    ElectricalContext ctx;
+    BoardVerifier v;
+    CT_CHECK(v.verify(b, r, ctx).ok);
+
+    OptimizerOptions opt;
+    opt.collinear_merge = false;
+    opt.bend_removal = false;
+    opt.via_elimination = false;
+    opt.preferred_layer = false;
+    opt.hug = true;
+    opt.workers = 1;  // a one-candidate window: the first is rejected
+    CleanupOptimizer oz(&b, &r, ctx, opt);
+    OptimizerReport rep = oz.run();
+    CT_CHECK(rep.hug_ran);
+    // The later shape must be reached despite the first window failing.
+    CT_CHECK(rep.applied >= 1);
+    CT_CHECK(v.verify(b, r, ctx).ok);
+}
+
 // Spread equalises the two gaps around the middle run.
 CT_TEST(optimizer_spread_equalizes_gaps) {
     Board b = test::base_2layer();

@@ -135,7 +135,7 @@ OptimizerReport CleanupOptimizer::run() {
     // B6: worker pool for candidate evaluation. Self-resolved (the
     // optimizer has no thread plumbing today; see follow-up): serial
     // commit below keeps every decision thread-count independent.
-    int opt_workers = resolve_worker_threads(0);
+    int opt_workers = opt_.workers > 0 ? opt_.workers : resolve_worker_threads(0);
     if (opt_workers < 1) opt_workers = 1;
     if (opt_workers > kOptMaxWorkers) opt_workers = kOptMaxWorkers;
     // Per-worker snapshot scratch, reused across batches (assignment
@@ -756,12 +756,31 @@ OptimizerReport CleanupOptimizer::run() {
         const Coord min_shift = mm_to_nm(0.01);  // ignore noise
         bool changed = true;
         int guard = 0;
-        while (changed && guard++ < 8 &&
+        // Issue #38: the scan used to restart at trace 0 on every iteration of
+        // this loop, so when the FIRST window of eligible runs was wholly
+        // rejected the loop saw changed == false and exited, never looking at
+        // the runs further down the board. Coverage therefore also depended on
+        // opt_workers, which is a worker-count artefact, not a routing decision.
+        // A cursor now carries the scan position across rejected windows; it is
+        // reset to 0 only when something is actually committed, because a
+        // commit erases a segment and shifts every later index.
+        std::size_t cursor = 0;
+        // The loop is driven by PROGRESS THROUGH THE BOARD, not by whether the
+        // previous window committed: gating on `changed` was the original bug
+        // in disguise, because one rejected window would end the pass with
+        // later runs never examined. `guard` still bounds the total work, and a
+        // commit resets the cursor, so this terminates: either the cursor
+        // advances monotonically or a trace is erased (finitely often).
+        bool any_commit = false;
+        while (guard++ < 8 &&
                rep.candidates < static_cast<int>(opt_.max_candidates)) {
             changed = false;
             const std::size_t ntr = board_->traces.size();
+            if (cursor >= ntr) break;
             std::vector<OptBatchCandidate> window;
-            for (std::size_t i = 0; i < ntr && (int)window.size() < opt_workers; ++i) {
+            std::size_t scanned = cursor;
+            for (std::size_t i = cursor; i < ntr && (int)window.size() < opt_workers; ++i) {
+                scanned = i + 1;
                 const TraceSeg s = board_->traces[i];
                 if (is_protected(s.net)) continue;
                 const bool horiz = (s.a.y == s.b.y);
@@ -867,11 +886,18 @@ OptimizerReport CleanupOptimizer::run() {
                 };
                 window.push_back(std::move(c));
             }
-            if (window.empty()) break;
+            if (window.empty()) break;  // nothing eligible past the cursor
             std::vector<char> keep;
             eval_window(window, keep);
-            if (commit_until_accept(window, keep) >= 0) changed = true;
+            if (commit_until_accept(window, keep) >= 0) {
+                changed = true;
+                any_commit = true;
+                cursor = 0;  // commit erased a trace: indices shifted
+            } else {
+                cursor = scanned;  // rejected: resume AFTER this window
+            }
         }
+        (void)any_commit;
     }
 
     rep.bends_after = count_bends(*board_);
