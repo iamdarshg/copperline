@@ -640,6 +640,22 @@ bool load_maturity_opt(const SharedConfig& cfg, EngineOptions& opt, std::string&
         if (const JsonValue* m = cfgv.find("maturity")) {
             if (!apply_maturity_json(opt.maturity, *m, msg)) return false;
         }
+        // Issue #41: escape's share of the wall-clock budget. Escape runs before
+        // the epoch loop and is capped at `escape_deadline_fraction` of
+        // --timeout, so at the default 0.5 a routed board spends HALF its budget
+        // on fan-out before a single net is attempted. On the 8-layer dev board
+        // that is 302 s of 600 s for 406 of 558 pads, and the epochs then have
+        // only the remainder. Exposed so the trade can be measured rather than
+        // assumed: a smaller share escapes fewer pads but leaves more clock for
+        // the routing that actually connects them.
+        if (cfgv.has("escape_deadline_fraction")) {
+            const double v = cfgv.get_number("escape_deadline_fraction", -1.0);
+            if (!(v > 0.0) || v >= 1.0) {
+                msg = "escape_deadline_fraction must be > 0 and < 1";
+                return false;
+            }
+            opt.escape_deadline_fraction = v;
+        }
         // Issue #22: optional "recovery" object {depth, beam, max_nodes}.
         if (const JsonValue* r = cfgv.find("recovery")) {
             if (!r->is_object()) {
