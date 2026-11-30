@@ -17,6 +17,10 @@ using DSU = conn::DSU;
 
 struct Elem {
     enum class Kind { kPad, kTrace, kVia, kPlane } kind;
+    // Issue #54: traces touch on EDGE distance, so the width has to travel with
+    // the element. Without it `copper_touch_generic` can only compare
+    // centrelines, which calls two overlapping parallel tracks "separate".
+    Coord width = 0;
     LayerId layer = 0;
     LayerId lo = 0, hi = 0;
     Rect rect{};
@@ -53,9 +57,11 @@ bool elem_touch(const Elem& a, const Elem& b) {
     auto island_of = [](const Elem& e) { return e.plane_island; };
     auto poly_of = [](const Elem& e) { return e.poly; };
     auto idx_of = [](const Elem& e) -> const PlaneIndex* { return e.plane_idx; };
+    auto width_of = [](const Elem& e) -> Coord { return e.width; };
     return conn::copper_touch_generic(a, b, is_plane, is_trace, lo_of, hi_of,
                                       layer_of, rect_of, seg_of, island_of,
-                                      poly_of, idx_of, /*same_island_unites=*/true);
+                                      poly_of, idx_of, width_of,
+                                      /*same_island_unites=*/true);
 }
 
 // All same-net elements (pads + traces + vias) with DSU roots.
@@ -86,6 +92,7 @@ NetCopper collect_net_copper(const Board& board, NetId net) {
         e.kind = Elem::Kind::kTrace;
         e.layer = t.layer;
         e.seg = t.segment();
+        e.width = t.width_nm;
         out.elems.push_back(e);
     }
     for (const auto& v : board.vias) {

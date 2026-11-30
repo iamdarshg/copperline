@@ -78,11 +78,12 @@ inline bool span_overlap(LayerId a_lo, LayerId a_hi, LayerId b_lo, LayerId b_hi)
 // boundary convention), not approximations.
 template <typename E, typename IsPlaneFn, typename IsTraceFn, typename LoFn,
           typename HiFn, typename LayerFn, typename RectFn, typename SegFn,
-          typename IslandFn, typename PolyFn, typename IdxFn>
+          typename IslandFn, typename PolyFn, typename IdxFn, typename WidthFn>
 bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
                           IsTraceFn is_trace, LoFn lo_of, HiFn hi_of,
                           LayerFn layer_of, RectFn rect_of, SegFn seg_of,
                           IslandFn island_of, PolyFn poly_of, IdxFn idx_of,
+                          WidthFn width_of,
                           bool same_island_unites = true) {
     (void)layer_of;  // spans (lo/hi) carry single-layer identity; kept for
                      // accessor symmetry across element stores.
@@ -181,7 +182,27 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
     if (!span_overlap(lo_of(a), hi_of(a), lo_of(b), hi_of(b))) return false;
     const bool a_trace = is_trace(a);
     const bool b_trace = is_trace(b);
-    if (a_trace && b_trace) return seg_intersects_seg(seg_of(a), seg_of(b));
+    // Issue #54: copper touches on EDGE distance, not centrelines. The
+    // callers' `rect_of` for a trace is its inflated copper box (bounds
+    // expanded by half the width, see the router's own element stores), so
+    // testing the segment against the other trace's rect -- rather than
+    // centreline against centreline -- is what makes two parallel tracks whose
+    // copper overlaps one island. A centreline test calls a 0.25 mm track pair
+    // 0.06 mm apart "separate" even though their copper overlaps by 0.19 mm,
+    // and a repair pass then aims at copper that is already joined.
+    if (a_trace && b_trace) {
+        const Coord wa = width_of(a);
+        const Coord wb = width_of(b);
+        if (wa >= 0 && wb >= 0) {
+            // Edge distance: copper touches when the centrelines are closer
+            // than the sum of the half-widths.
+            const Coord reach = (wa + wb) / 2;
+            if (seg_intersects_seg(seg_of(a), seg_of(b))) return true;
+            return (__int128)4 * seg_seg_dist2(seg_of(a), seg_of(b)) <
+                   (__int128)reach * reach;
+        }
+        return seg_intersects_seg(seg_of(a), seg_of(b));
+    }
     if (a_trace) return seg_intersects_rect(seg_of(a), rect_of(b));
     if (b_trace) return seg_intersects_rect(seg_of(b), rect_of(a));
     return rect_of(a).intersects(rect_of(b));
@@ -196,6 +217,7 @@ inline bool copper_touch_resolved(bool a_plane, bool b_plane, bool a_trace,
                                   int a_island, int b_island,
                                   const std::vector<Point>* a_poly,
                                   const std::vector<Point>* b_poly,
+                                  Coord a_width = -1, Coord b_width = -1,
                                   bool same_island_unites = true) {
     struct View {
         bool plane, trace;
@@ -204,9 +226,12 @@ inline bool copper_touch_resolved(bool a_plane, bool b_plane, bool a_trace,
         const Segment* seg;
         int island;
         const std::vector<Point>* poly;
+        Coord width;
     };
-    View va{a_plane, a_trace, a_lo, a_hi, a_lo, &a_rect, &a_seg, a_island, a_poly};
-    View vb{b_plane, b_trace, b_lo, b_hi, b_lo, &b_rect, &b_seg, b_island, b_poly};
+    View va{a_plane, a_trace, a_lo, a_hi, a_lo, &a_rect, &a_seg, a_island, a_poly,
+             a_width};
+    View vb{b_plane, b_trace, b_lo, b_hi, b_lo, &b_rect, &b_seg, b_island, b_poly,
+             b_width};
     auto is_plane = [](const View& e) { return e.plane; };
     auto is_trace = [](const View& e) { return e.trace; };
     auto lo_of = [](const View& e) { return e.lo; };
@@ -217,9 +242,10 @@ inline bool copper_touch_resolved(bool a_plane, bool b_plane, bool a_trace,
     auto island_of = [](const View& e) { return e.island; };
     auto poly_of = [](const View& e) { return e.poly; };
     auto no_idx = [](const View&) -> const PlaneIndex* { return nullptr; };
+    auto width_of = [](const View& e) { return e.width; };
     return copper_touch_generic(va, vb, is_plane, is_trace, lo_of, hi_of,
                                 layer_of, rect_of, seg_of, island_of, poly_of,
-                                no_idx, same_island_unites);
+                                no_idx, width_of, same_island_unites);
 }
 
 }  // namespace conn

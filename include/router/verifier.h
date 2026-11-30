@@ -36,6 +36,71 @@ struct Unconnected {
     std::string pin;
 };
 
+// Issue #54: per-net island decomposition.
+//
+// The unconnected rows below name two ARBITRARY representatives of a net, not
+// the location of the break. On real boards that sends a repair pass at a pair
+// that is already electrically joined -- measured on a 140 x 100 mm 4-layer
+// board, six residual rows all had both DRC-named items inside the SAME
+// island, and fifteen repair topologies were then tried against a pair that
+// needed no repair.
+//
+// These structures expose the island structure directly so a repair pass can
+// target the closest CROSS-island pair instead. Distances are EDGE distances,
+// i.e. half-widths already subtracted, because two 0.25 mm tracks whose
+// centrelines are 0.0018 mm apart are one island while a centreline-only
+// metric calls them a 0.003 mm gap.
+struct IslandItem {
+    std::string kind;  // "trace" | "pad" | "via" | "pour"
+    std::string desc;  // e.g. "trace 0.25mm", "pad U1.4", "via 0.60/0.30"
+    double x_mm = 0;
+    double y_mm = 0;
+};
+
+struct NetIsland {
+    int index = 0;      // 0-based within its net
+    int item_count = 0;
+    int pad_count = 0;
+    std::vector<std::string> pads;  // "U1.4", ... (empty when none)
+};
+
+// Closest approach between two different islands of one net.
+struct CrossIslandGap {
+    bool valid = false;
+    int island_a = -1;
+    int island_b = -1;
+    IslandItem item_a;
+    IslandItem item_b;
+    double gap_mm = 0.0;  // edge-to-edge; may be 0 when islands overlap
+    double x_mm = 0.0;    // midpoint of the closest approach
+    double y_mm = 0.0;
+    // The foreign object sitting in the straight line between them, when one
+    // was found within the required clearance. Without this a rejected
+    // candidate and a mis-modelled candidate look identical.
+    bool has_blocker = false;
+    std::string blocker;  // e.g. "trace /GND 0.25mm", "pad U3.2", "pour 41"
+    NetId blocker_net = -1;
+    std::string blocker_net_name;
+    double blocker_gap_mm = 0.0;
+    double blocker_shortfall_mm = 0.0;  // required - measured, when > 0
+};
+
+struct NetIslands {
+    NetId net = -1;
+    std::string net_name;
+    int island_count = 0;
+    std::vector<NetIsland> islands;
+    // Closest cross-island pair overall.
+    CrossIslandGap closest;
+    // Closest cross-island pair where BOTH sides contain a pad -- the pair a
+    // repair pass should prefer, since joining two bare trace stubs can leave
+    // the net still split at the pads.
+    CrossIslandGap closest_with_pads;
+    // True when the island count exceeded the pairwise budget, so `closest`
+    // was computed from the largest island only.
+    bool pairs_truncated = false;
+};
+
 struct PairVerifyDetail {
 // Issue #13: independent pair-aware measurement from committed copper.
 // The verifier never trusts router metadata (corridor tasks, materializer
@@ -78,6 +143,8 @@ struct VerifyResult {
     std::vector<Unconnected> unconnected;
     std::vector<Violation> violations;
     std::vector<PairVerifyDetail> pairs;
+    // Issue #54: only populated for nets that actually split into >1 island.
+    std::vector<NetIslands> island_nets;
     JsonValue to_json() const;
 };
 

@@ -76,6 +76,62 @@ JsonValue VerifyResult::to_json() const {
     r["diffpairs"] = dp;
     // Alias kept for agent convenience (issue #13 route/verify JSON).
     r["pairs"] = dp;
+    // Issue #54: island decomposition for nets that split. `unconnected`
+    // above names arbitrary representatives; this block says where the break
+    // actually is, and which foreign object sits in the way.
+    JsonValue ni = JsonValue::array();
+    for (const auto& n : island_nets) {
+        JsonValue o = JsonValue::object();
+        o["net"] = static_cast<double>(n.net);
+        o["net_name"] = n.net_name;
+        o["island_count"] = static_cast<double>(n.island_count);
+        o["pairs_truncated"] = n.pairs_truncated;
+        JsonValue isl = JsonValue::array();
+        for (const auto& i : n.islands) {
+            JsonValue io = JsonValue::object();
+            io["index"] = static_cast<double>(i.index);
+            io["item_count"] = static_cast<double>(i.item_count);
+            io["pad_count"] = static_cast<double>(i.pad_count);
+            JsonValue pads = JsonValue::array();
+            for (const auto& pn : i.pads) pads.as_array().push_back(JsonValue(pn));
+            io["pads"] = pads;
+            isl.as_array().push_back(io);
+        }
+        o["islands"] = isl;
+        auto gap_json = [](const CrossIslandGap& g) {
+            JsonValue go = JsonValue::object();
+            go["valid"] = g.valid;
+            if (!g.valid) return go;
+            go["island_a"] = static_cast<double>(g.island_a);
+            go["island_b"] = static_cast<double>(g.island_b);
+            auto item_json = [](const IslandItem& it) {
+                JsonValue o2 = JsonValue::object();
+                o2["kind"] = it.kind;
+                o2["desc"] = it.desc;
+                o2["x_mm"] = it.x_mm;
+                o2["y_mm"] = it.y_mm;
+                return o2;
+            };
+            go["item_a"] = item_json(g.item_a);
+            go["item_b"] = item_json(g.item_b);
+            go["gap_mm"] = g.gap_mm;
+            go["x_mm"] = g.x_mm;
+            go["y_mm"] = g.y_mm;
+            go["has_blocker"] = g.has_blocker;
+            if (g.has_blocker) {
+                go["blocker"] = g.blocker;
+                go["blocker_net"] = static_cast<double>(g.blocker_net);
+                go["blocker_net_name"] = g.blocker_net_name;
+                go["blocker_gap_mm"] = g.blocker_gap_mm;
+                go["blocker_shortfall_mm"] = g.blocker_shortfall_mm;
+            }
+            return go;
+        };
+        o["closest"] = gap_json(n.closest);
+        o["closest_with_pads"] = gap_json(n.closest_with_pads);
+        ni.as_array().push_back(o);
+    }
+    r["island_nets"] = ni;
     return r;
 }
 
@@ -150,9 +206,11 @@ inline bool verifier_touch_impl(const Element& a, const Element& b,
     auto island_of = [](const Element& e) { return e.plane_island; };
     auto poly_of = [](const Element& e) { return e.poly; };
     auto idx_of = [](const Element& e) -> const PlaneIndex* { return e.idx; };
+    auto width_of = [](const Element& e) -> Coord { return e.width; };
     return conn::copper_touch_generic(a, b, is_plane, is_trace, lo_of, hi_of,
                                       layer_of, rect_of, seg_of, island_of,
-                                      poly_of, idx_of, same_island_unites);
+                                      poly_of, idx_of, width_of,
+                                      same_island_unites);
 }
 }  // namespace conn_detail
 
@@ -428,6 +486,17 @@ double elem_gap_mm(const Element& a, const Element& b) {
         double d = std::sqrt(static_cast<double>(seg_seg_dist2(a.seg, b.seg)));
         return (d - (a.width + b.width) / 2.0) / 1e6;
     }
+    // Issue #54: pad pairs must use the EXACT pad shape, not the AABB. Two
+    // pads whose boxes overlap can still be a real distance apart (rotated
+    // ovals, rounded rectangles), and a box gap understates the copper gap.
+    if (a.term != nullptr && b.term != nullptr)
+        return pad_gap_nm(*a.term, *b.term) / 1e6;
+    if (a.term != nullptr && b.kind == Element::Kind::kTrace)
+        return pad_seg_dist(*a.term, b.seg.a.x, b.seg.a.y, b.seg.b.x, b.seg.b.y) /
+               1e6 - b.width / 2.0 / 1e6;
+    if (b.term != nullptr && a.kind == Element::Kind::kTrace)
+        return pad_seg_dist(*b.term, a.seg.a.x, a.seg.a.y, a.seg.b.x, a.seg.b.y) /
+               1e6 - a.width / 2.0 / 1e6;
     if (a.kind == Element::Kind::kTrace) {
         double d = std::sqrt(static_cast<double>(seg_rect_dist2(a.seg, b.rect)));
         return (d - a.width / 2.0) / 1e6;
@@ -1284,6 +1353,222 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                 pad_elems.push_back(static_cast<int>(i));
         }
         if (pad_elems.empty()) continue;
+
+        // ---- Issue #54: island decomposition ----
+        // Group every element of this net by its DSU root. The unconnected
+        // attribution below names ARBITRARY representatives, which on real
+        // boards can both sit in the same island; this block records the
+        // actual island structure and the closest CROSS-island approach so a
+        // repair pass can aim at the real break.
+        {
+            std::map<int, std::vector<int>> island_elems;
+            for (std::size_t i = 0; i < elems.size(); ++i) {
+                if (elems[i].net != net.id) continue;
+                island_elems[dsu.find(static_cast<int>(i))].push_back(
+                    static_cast<int>(i));
+            }
+            if (island_elems.size() > 1) {
+                NetIslands ni;
+                ni.net = net.id;
+                ni.net_name = net.name;
+                ni.island_count = static_cast<int>(island_elems.size());
+                std::vector<std::vector<int>> groups;
+                for (auto& kv : island_elems) groups.push_back(kv.second);
+                // Stable, deterministic island order: largest first, then by
+                // the first element index.
+                std::sort(groups.begin(), groups.end(),
+                          [](const std::vector<int>& a, const std::vector<int>& b) {
+                              if (a.size() != b.size()) return a.size() > b.size();
+                              return a.front() < b.front();
+                          });
+                for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                    NetIsland isl;
+                    isl.index = static_cast<int>(gi);
+                    isl.item_count = static_cast<int>(groups[gi].size());
+                    for (int ei : groups[gi]) {
+                        const Element& e = elems[ei];
+                        if (e.kind == Element::Kind::kPad) {
+                            ++isl.pad_count;
+                            const Terminal* t = e.term;
+                            if (t) isl.pads.push_back(t->component + "." + t->pin);
+                        }
+                    }
+                    std::sort(isl.pads.begin(), isl.pads.end());
+                    ni.islands.push_back(std::move(isl));
+                }
+                // Closest cross-island EDGE gap. Bounded: on a net with many
+                // islands the full pairwise sweep is O(n^2) over elements, so
+                // cap the islands considered and say so in the report.
+                const std::size_t kMaxIslands = 24;
+                std::size_t consider = groups.size();
+                if (consider > kMaxIslands) {
+                    consider = kMaxIslands;
+                    ni.pairs_truncated = true;
+                }
+                auto describe = [&](const Element& e, std::string& kind,
+                                    std::string& desc, double& x, double& y) {
+                    switch (e.kind) {
+                        case Element::Kind::kTrace: {
+                            kind = "trace";
+                            const NetInfo* fn = board.find_net(e.net);
+                            desc = "trace " +
+                                   std::to_string(nm_to_mm(e.width)) + "mm";
+                            if (fn) desc += " " + fn->name;
+                            Point m = seg_mid(e.seg);
+                            x = nm_to_mm(m.x);
+                            y = nm_to_mm(m.y);
+                            break;
+                        }
+                        case Element::Kind::kPad: {
+                            kind = "pad";
+                            const Terminal* t = e.term;
+                            desc = t ? ("pad " + t->component + "." + t->pin)
+                                     : std::string("pad");
+                            x = nm_to_mm(e.rect.center().x);
+                            y = nm_to_mm(e.rect.center().y);
+                            break;
+                        }
+                        case Element::Kind::kVia: {
+                            kind = "via";
+                            desc = "via " + std::to_string(nm_to_mm(e.via_d)) + "mm";
+                            x = nm_to_mm(e.via_pos.x);
+                            y = nm_to_mm(e.via_pos.y);
+                            break;
+                        }
+                        default: {
+                            kind = "pour";
+                            desc = "pour " + std::to_string(e.plane_id);
+                            x = nm_to_mm(e.box.center().x);
+                            y = nm_to_mm(e.box.center().y);
+                            break;
+                        }
+                    }
+                };
+                CrossIslandGap best;
+                CrossIslandGap best_pads;
+                for (std::size_t ga = 0; ga < consider; ++ga) {
+                    for (std::size_t gb = ga + 1; gb < consider; ++gb) {
+                        for (int ea : groups[ga]) {
+                            for (int eb : groups[gb]) {
+                                const Element& A = elems[ea];
+                                const Element& B = elems[eb];
+                                if (!elem_layer_overlap(A, B)) continue;
+                                // Edge distance: subtract half-widths, then
+                                // clamp so overlapping copper reads 0.
+                                double gap = elem_gap_mm(A, B);
+                                if (gap < 0.0) gap = 0.0;
+                                const bool a_has_pad = [&] {
+                                    for (int q : groups[ga])
+                                        if (elems[q].kind == Element::Kind::kPad)
+                                            return true;
+                                    return false;
+                                }();
+                                const bool b_has_pad = [&] {
+                                    for (int q : groups[gb])
+                                        if (elems[q].kind == Element::Kind::kPad)
+                                            return true;
+                                    return false;
+                                }();
+                                auto fill = [&](CrossIslandGap& g) {
+                                    g.valid = true;
+                                    g.island_a = static_cast<int>(ga);
+                                    g.island_b = static_cast<int>(gb);
+                                    std::string ka, da, kb, db;
+                                    double ax = 0, ay = 0, bx = 0, by = 0;
+                                    describe(A, ka, da, ax, ay);
+                                    describe(B, kb, db, bx, by);
+                                    g.item_a = IslandItem{ka, da, ax, ay};
+                                    g.item_b = IslandItem{kb, db, bx, by};
+                                    g.gap_mm = gap;
+                                    g.x_mm = (ax + bx) / 2.0;
+                                    g.y_mm = (ay + by) / 2.0;
+                                };
+                                if (!best.valid || gap < best.gap_mm) fill(best);
+                                if (a_has_pad && b_has_pad &&
+                                    (!best_pads.valid || gap < best_pads.gap_mm))
+                                    fill(best_pads);
+                            }
+                        }
+                    }
+                }
+                // Issue #54: name the foreign object sitting in the straight
+                // line between the two islands. Without it a rejected repair
+                // and a mis-modelled repair look identical, which is exactly
+                // how fifteen dead algorithms got blamed on one wrong target.
+                // Edge distance from a foreign element to the straight line
+                // that would join the two islands. This -- not the distance to
+                // an endpoint -- is what decides whether the object is actually
+                // IN THE WAY.
+                auto gap_to_join = [&](const Element& e, Segment join) -> double {
+                    if (e.kind == Element::Kind::kTrace) {
+                        double d = std::sqrt(static_cast<double>(
+                            seg_seg_dist2(join, e.seg)));
+                        return (d - e.width / 2.0) / 1e6;
+                    }
+                    if (e.term != nullptr) {
+                        return pad_seg_dist(*e.term, join.a.x, join.a.y, join.b.x,
+                                            join.b.y) / 1e6;
+                    }
+                    if (e.kind == Element::Kind::kVia) {
+                        // Disc barrel: centre distance minus the radius.
+                        double d = std::sqrt(static_cast<double>(
+                            point_seg_dist2(e.via_pos, join)));
+                        return (d - e.via_d / 2.0) / 1e6;
+                    }
+                    double d = std::sqrt(static_cast<double>(
+                        seg_rect_dist2(join, e.rect)));
+                    return d / 1e6;
+                };
+                auto annotate_blocker = [&](CrossIslandGap& g) {
+                    if (!g.valid || g.island_a < 0) return;
+                    // The conservative standoff a bridging trace owes: the
+                    // widest required clearance this net sees against any other
+                    // net on the board.
+                    double need_mm = 0.0;
+                    for (const auto& o : board.nets) {
+                        if (o.id == net.id) continue;
+                        std::string src;
+                        const double vm = nm_to_mm(
+                            resolver.requiredClearance(net.id, o.id, 0, ctx, &src));
+                        if (vm > need_mm) need_mm = vm;
+                    }
+                    const Segment join{{mm_to_nm(g.item_a.x_mm), mm_to_nm(g.item_a.y_mm)},
+                                       {mm_to_nm(g.item_b.x_mm), mm_to_nm(g.item_b.y_mm)}};
+                    const Coord reach = mm_to_nm(need_mm) + mm_to_nm(0.02);
+                    const Rect probe = join.bounds().expanded(reach + mm_to_nm(1.0));
+                    double worst = 0.0;
+                    bool found = false;
+                    for (int ei : index.query(probe)) {
+                        const Element& e = elems[ei];
+                        if (e.net == net.id) continue;
+                        if (e.refill) continue;  // derived copper: not an obstruction
+                        const double d = gap_to_join(e, join);
+                        // Only objects INSIDE the required corridor obstruct.
+                        if (d >= need_mm) continue;
+                        if (!found || d < worst) {
+                            worst = d;
+                            found = true;
+                            std::string kind, desc;
+                            double x = 0, y = 0;
+                            describe(e, kind, desc, x, y);
+                            g.blocker = desc;
+                            g.blocker_net = e.net;
+                            const NetInfo* fn = board.find_net(e.net);
+                            g.blocker_net_name = fn ? fn->name : std::string();
+                            g.blocker_gap_mm = d;
+                            g.has_blocker = true;
+                            g.blocker_shortfall_mm = need_mm - d;
+                        }
+                    }
+                };
+                annotate_blocker(best);
+                annotate_blocker(best_pads);
+                ni.closest = best;
+                ni.closest_with_pads = best_pads;
+                out.island_nets.push_back(std::move(ni));
+            }
+        }
+
         int root = dsu.find(pad_elems[0]);
         for (std::size_t k = 1; k < pad_elems.size(); ++k) {
             if (dsu.find(pad_elems[k]) != root) {

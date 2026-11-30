@@ -311,3 +311,98 @@ CT_TEST(zero_clearance_trace_overlap_detected) {
     VerifyResult vr_ok = v.verify(ok, r_ok, ctx);
     CT_CHECK(vr_ok.legal);
 }
+
+// Issue #54: island decomposition must name the BREAK, not just two
+// representatives. Build a net with two detached pads, verify it reports two
+// islands, the closest cross-island gap, and the foreign copper in the way.
+CT_TEST(island_decomposition_finds_the_real_break) {
+    ElectricalContext ctx;
+    test::reset_term_ids();
+    Board b = test::base_2layer();
+    b.nets.push_back(test::make_net(0, "/SIG"));
+    b.nets.push_back(test::make_net(1, "/BLOCKER"));
+    const Coord w = mm_to_nm(0.25);
+
+    // Net 0: pad at x=4 mm, pad at x=16 mm -- 12 mm apart, one island each.
+    test::add_terminal(b, 0, 4.0, 10.0, 0, 0.25);
+    test::add_terminal(b, 0, 16.0, 10.0, 0, 0.25);
+
+    // A foreign net's trace straight through the middle of the join line, so
+    // it is unambiguously IN THE WAY.
+    test::add_terminal(b, 1, 10.0, 4.0, 0, 0.25);
+    test::add_terminal(b, 1, 10.0, 16.0, 0, 0.25);
+    b.traces.push_back({1, 0, {mm_to_nm(10.0), mm_to_nm(4.0)},
+                        {mm_to_nm(10.0), mm_to_nm(16.0)}, w});
+
+    RuleResolver r = RuleResolver::defaults_for(b);
+    BoardVerifier v;
+    VerifyResult vr = v.verify(b, r, ctx);
+    CT_CHECK(!vr.connected);
+
+    bool found = false;
+    for (const auto& n : vr.island_nets) {
+        if (n.net != 0) continue;
+        found = true;
+        CT_CHECK(n.island_count == 2);
+        CT_CHECK(n.islands.size() == 2);
+        for (const auto& isl : n.islands) {
+            CT_CHECK(isl.item_count == 1);
+            CT_CHECK(isl.pad_count == 1);
+            CT_CHECK(isl.pads.size() == 1);
+        }
+        // Both islands hold a pad, so the pad-qualified pair exists too.
+        CT_CHECK(n.closest.valid);
+        CT_CHECK(n.closest_with_pads.valid);
+        CT_CHECK_NEAR(n.closest.gap_mm, n.closest_with_pads.gap_mm, 1e-6);
+        // 12 mm centre to centre, two 0.25 mm pads -> 11.75 mm edge gap.
+        CT_CHECK_NEAR(n.closest.gap_mm, 11.75, 0.01);
+        // The obstruction must be the foreign trace, and it must be the thing
+        // inside the corridor rather than the nearest arbitrary pad.
+        CT_CHECK(n.closest.has_blocker);
+        CT_CHECK(n.closest.blocker_net == 1);
+        CT_CHECK(n.closest.blocker.find("trace") != std::string::npos);
+        // A 0.25 mm trace crossing the join line reads as overlapping it.
+        CT_CHECK(n.closest.blocker_gap_mm < 0.2);
+        CT_CHECK(n.closest.blocker_shortfall_mm > 0.0);
+    }
+    CT_CHECK(found);
+
+    // The same two pads with no foreign copper: still two islands, but no
+    // blocker in the corridor.
+    Board clean = test::base_2layer();
+    clean.nets.push_back(test::make_net(0, "/SIG"));
+    test::add_terminal(clean, 0, 4.0, 10.0, 0, 0.25);
+    test::add_terminal(clean, 0, 16.0, 10.0, 0, 0.25);
+    RuleResolver rc = RuleResolver::defaults_for(clean);
+    VerifyResult vr2 = v.verify(clean, rc, ctx);
+    for (const auto& n : vr2.island_nets) {
+        if (n.net != 0) continue;
+        CT_CHECK(n.island_count == 2);
+        CT_CHECK(!n.closest.has_blocker);
+    }
+}
+
+// Issue #54 trap: two 0.25 mm tracks whose CENTRELINES are 0.06 mm apart are
+// one electrical island (their copper overlaps by 0.19 mm). A centreline-only
+// metric calls that a 0.06 mm gap and then generates candidates that run
+// through solid copper.
+CT_TEST(island_decomposition_uses_edge_distance_not_centreline) {
+    ElectricalContext ctx;
+    test::reset_term_ids();
+    Board b = test::base_2layer();
+    b.nets.push_back(test::make_net(0, "/SIG"));
+    const Coord w = mm_to_nm(0.25);
+    const Coord y1 = mm_to_nm(8.0);
+    const Coord y2 = y1 + mm_to_nm(0.06);  // centrelines 0.06 mm apart
+
+    test::add_terminal(b, 0, 4.0, 8.0, 0, 0.25);
+    test::add_terminal(b, 0, 16.0, 8.0, 0, 0.25);
+    b.traces.push_back({0, 0, {mm_to_nm(4.0), y1}, {mm_to_nm(10.0), y1}, w});
+    b.traces.push_back({0, 0, {mm_to_nm(10.0), y2}, {mm_to_nm(16.0), y2}, w});
+
+    RuleResolver r = RuleResolver::defaults_for(b);
+    BoardVerifier v;
+    VerifyResult vr = v.verify(b, r, ctx);
+    // Overlapping copper is ONE island, so there is no cross-island row.
+    for (const auto& n : vr.island_nets) CT_CHECK(n.net != 0);
+}
