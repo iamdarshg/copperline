@@ -1241,14 +1241,39 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
             cand.hierarchy.fallback_reason = "disabled";
         if (guidance_on && !guide.found) cand.hierarchy.fallback = true;
     }
+    // Issue #44: a search that never left the source carries NO reachability
+    // information, so it must not terminate the escalation chain.
+    //
+    // The graph is built from DISCRETE base points, and the src/dst anchors are
+    // appended by `ensure_node` even when the corridor filter (`clip_path`) or
+    // the base cap rejected every base near them. An appended anchor with no
+    // neighbour is a node with no edges, so A* pops the source and immediately
+    // runs out of work: `expansions == 1` and `fail_reason == "unreachable"`.
+    // That is not evidence of blockage -- it is evidence that THIS graph could
+    // not move. Measured on drone-arm main: nets 109/99/90/75/67 failed with
+    // expansions 1-8 and were reported `window_miss`, while a direct probe of the
+    // same tasks at 2048 bases found a route in 291 expansions. Treating such a
+    // result as final left those tasks unrouted at every later epoch.
+    //
+    // So: an attempt with expansions <= 1 is discarded and the chain continues to
+    // the last-resort rebuild. `budget_exhausted` is excluded because that is a
+    // real, informative exhaustion.
+    const bool source_isolated = !res.found && res.expansions <= 1;
+    if (source_isolated) cand.hierarchy.fallback_reason = "source_isolated";
     // Issue #4: genuinely expanded last-resort mode. When the exact search
     // misses for reachability (not A* budget exhaustion), rebuild the graph
     // with uncapped bases + K=64 and re-run the unrestricted exact search
     // before declaring the task unreachable. The culled graph is a strict
     // subset of this one, so a miss here is real evidence of blockage.
     // Skipped when the task already ran at last-resort scale.
-    if (!res.found && res.fail_reason != "budget_exhausted" &&
-        !eff_budget.is_last_resort()) {
+    // Issue #44: a source-isolated result is not reachability evidence, so it must
+    // not stop the escalation chain either. See the `source_isolated` note above.
+    // The only remaining skip conditions are "A* really did exhaust its budget"
+    // (informative) and "this graph IS already the last-resort shape" (no wider
+    // graph to escalate to).
+    const bool escalate = source_isolated ||
+                          (!res.found && res.fail_reason != "budget_exhausted");
+    if (escalate && !eff_budget.is_last_resort()) {
         const SparseGraphBudget lr = SparseGraphBudget::last_resort();
         // Release the culled graph BEFORE building the last-resort one. The
         // two are not needed simultaneously: A* on `lr_graph` is what decides
