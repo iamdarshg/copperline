@@ -1753,7 +1753,26 @@ RouteReport RouterEngine::run() {
                     break;
                 }
             }
-            if (!untried_left && ++stalled > kMaxStalledEpochs) break;
+            // Issue #39: the stall detector used to END THE RUN after five
+            // zero-accept epochs, which on drone-arm meant quitting at 423 s of a
+            // 600 s budget with 177 s still on the clock (measured: dr4 ended
+            // INCOMPLETE at 423244 ms with 59 epochs of 1 worker each). Every
+            // epoch re-tunes the congestion history and re-derives the maturity
+            // budget, so a task that failed once is not hopeless -- it is only
+            // hopeless once the clock is gone.
+            //
+            // This only applies when there IS a deadline. With no --timeout the
+            // deadline is time_point::max(), so "keep going until the clock runs
+            // out" would spin forever; that hung test_engine, which runs
+            // unbounded. Without a deadline the old terminating behaviour is
+            // still the only sane one.
+            if (!untried_left && ++stalled > kMaxStalledEpochs) {
+                if (deadline == std::chrono::steady_clock::time_point::max() ||
+                    std::chrono::steady_clock::now() > deadline) {
+                    break;
+                }
+                stalled = kMaxStalledEpochs;  // stay at the threshold, keep going
+            }
         } else {
             stalled = 0;
         }

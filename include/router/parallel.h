@@ -60,23 +60,30 @@ inline constexpr std::size_t kMaxStoredInterferencePairs = 8192;
 // Per-candidate planning overhead estimate used to bound batch width.
 inline constexpr std::size_t kRouterMemoryBudgetBytes = 600ULL * 1024ULL * 1024ULL;
 // Peak RSS is modelled as (process-fixed) + (in-flight candidates) x (per
-// candidate), both measured on drone-arm main (6 layers, 140x100 mm, 679
+// candidate), both measured on drone-arm main (4 layers, 140x100 mm, 679
 // terminals, 279 pour islands), `--threads 1/2/3/4/8` with 120-300 s budgets:
 //
 //   threads  1      2      3      4      8
 //   peakMB   357  526.5   616    855   1202-1312
 //
-// which fits peak = 225 + 136 x n to within a few MB (n = concurrent worker
-// threads; 1312 at n=8). The slope is real allocation, not allocator slack: a
-// worker owns its sparse graph (measured +3.4 MB at 128 bases/K=8, +5.2 MB at
-// 384/16) and, whenever a task misses at the ordinary scale, a second
-// last-resort build (2048 bases/K=64: +49 MB, with 321k edges and 203k
-// rejection probes). So the budget must bound CONCURRENCY, not only batch
-// width -- at 400 MB exactly one candidate may be in flight.
+// which fits peak = 225 + 136 x n (n = concurrent worker threads). The slope is
+// real allocation: a worker owns its sparse graph and, whenever a task misses at
+// the ordinary scale, a second last-resort build. So the budget must bound
+// CONCURRENCY, not only batch width -- at 400 MB exactly one candidate may be in
+// flight.
 //
-// These constants are deliberately conservative on the fixed term (it includes
-// the imported board, the per-pour edge grids and the DRC caches). Over-
-// estimating it only lowers concurrency, which cannot break the budget.
+// A LOWER per-candidate value was tried and REVERTED (Issue #40): re-measuring
+// after last_resort() became 2048/16 gave peak = 285 + 53 x n (n=1 248.8 MB,
+// n=2 450.9, n=4 567.4, n=8 674.9), which suggested 80 MB/candidate so a 400 MB
+// budget would admit two workers. It does fit in memory -- measured peak 312 MB
+// -- but quality COLLAPSED: drone-arm gave tasks 58/90 with unconnected 97 and
+// connected 571, against 53/90 / 67 / 589 at one worker. Two concurrent
+// candidates compete for the same corridors, the arbiter rejects them as
+// "unreachable" (360 rejections, 13.8% acceptance versus 44.9% at one worker)
+// and the survivors are placed greedily enough to block more. This is the same
+// effect already recorded in select_interference_batch: filling the batch
+// harder is a regression. The honest bound is therefore still the
+// conservative 136 MB, and the lever is per-task cost, not concurrency.
 inline constexpr std::size_t kProcessFixedBytes = 225ULL * 1024ULL * 1024ULL;
 inline constexpr std::size_t kPerCandidateBytes = 136ULL * 1024ULL * 1024ULL;
 // Starvation bonus per deferred epoch added to the scheduling value so

@@ -285,17 +285,23 @@ EffectiveSearchBudget effective_budget_for_phase(
     // without the O(bases^2) blow-up of a truly uncapped base set on a large
     // board.
     //
-    // Issue #38: CLOSURE's k is kLastResortRebuildK (16), NOT kLastResortKNearest
-    // (64). Measured on drone-arm main over the 33 connections the board leaves
-    // unresolved, graph+A* end to end: at 2048 bases k=16 already solves all 29
-    // that are solvable (k=24/32/40/64 solve the same 29) while costing 99 s
-    // versus 287 s at k=64 -- 2.9x the time for zero extra connections. At 2048
-    // bases the spacing is ~1.7mm, so 16 neighbours already span every congestion
-    // feature. The epoch ladder reaches CLOSURE at ep31 of 50 and the earlier
-    // k=64 value then spent ~300 s of the 600 s budget accepting NOTHING (dr1:
-    // ep31-49 all acc=0 at 16.3 s/epoch).
+    // Issue #38 -- CLOSURE keeps k = kLastResortKNearest (64). An earlier
+    // attempt lowered it to kLastResortRebuildK (16) on the strength of a
+    // PRISTINE-board sweep (bench/_ktrade: at 2048 bases k=16 solves all 29
+    // solvable connections in 99 s, k=64 the same 29 in 287 s). That sweep was
+    // misleading: it measures each connection against an EMPTY board, while the
+    // real run reaches CLOSURE already congested, and there extra neighbours buy
+    // A* alternative corridors that the pristine sweep cannot see. Measured
+    // end-to-end on drone-arm main, `--threads 8 --timeout 600 --memory-budget-mb
+    // 400 --max-ripup-generations 0`, identical in every other respect:
+    //
+    //   CLOSURE k=16  -> tasks 53/90, unconnected 67, connected 589 (121 epochs)
+    //   CLOSURE k=64  -> tasks 56/90, unconnected 65, connected 596 ( 66 epochs)
+    //
+    // so the cheap value cost 3 tasks. Reverted; the comment stays because the
+    // per-task cost argument is still true and will tempt the next reader.
     static const std::size_t kGraphBases[4] = {384, 512, 1024, kLastResortMaxBases};
-    static const int kGraphK[4] = {16, 24, 32, kLastResortRebuildK};
+    static const int kGraphK[4] = {16, 24, 32, kLastResortKNearest};
     std::size_t want_bases = kGraphBases[lvl];
     int want_gk = kGraphK[lvl];
     if (caps.max_graph_bases > 0) {
