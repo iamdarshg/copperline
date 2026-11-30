@@ -281,6 +281,24 @@ struct EngineOptions {
     bool enable_ripup = true;
     int max_ripup_generations = 6;
     int max_ripup_branches = 8;
+    // Issue #43: share of the wall clock the GREEDY epoch loop may spend before
+    // it must hand the remainder to the rip-up/reroute stage.
+    //
+    // The stall fix (Issue #39) means the greedy loop now legally runs until the
+    // global deadline instead of quitting early, which has a side effect: the
+    // recovery stage's own guard is `!timed_out`, and `timed_out` is set the
+    // moment the epoch loop sees the deadline pass -- so recovery is entered
+    // ALREADY expired and never runs a single generation. Measured on drone-arm
+    // main: `recovery.generations=0, branches_evaluated=0, modes_attempted=[]`
+    // in every run after Issue #39, whereas the stage had been running 4
+    // generations before it. Recovery is the only mechanism that can relocate
+    // copper for a congested task, so starving it is a real loss.
+    //
+    // 0 disables the reservation (greedy keeps the whole budget), preserving the
+    // pre-Issue-#43 behaviour for callers that want it. The mechanism is the same
+    // one already used for escape (escape_deadline_fraction): each early stage
+    // gets a fraction of the span and must yield.
+    double greedy_deadline_fraction = 0.85;
     // Issue #22: bounded multi-ply high-level recovery search. Depth 1
     // reproduces one-ply exactly; defaults stay small (depth 2, beam 4).
     // Values are clamped per generation to maturity allowance + explicit

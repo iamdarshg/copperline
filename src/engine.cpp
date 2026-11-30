@@ -1147,38 +1147,35 @@ RouteReport RouterEngine::run() {
         report.has_budget = true;
     };
 
+    // Issue #43: the greedy loop must YIELD to the recovery stage instead of
+    // eating the whole clock. Before Issue #39 the loop quit early on a stall,
+    // which accidentally left recovery time on the clock; now that a stall no
+    // longer terminates, the loop runs to the deadline and sets timed_out, and
+    // recovery's own `!timed_out` guard then prevents it from ever running
+    // (measured: generations=0, branches_evaluated=0, modes_attempted=[] on
+    // drone-arm, where the stage used to run 4 generations).
+    //
+    // Recovery is the only stage that can relocate already-committed copper, so
+    // it must get a slice. Same mechanism as escape_deadline_fraction: the
+    // greedy loop is capped at a fraction of the total span and the remainder is
+    // reserved for recovery. 0 restores the un-reserved behaviour.
+    std::chrono::steady_clock::time_point greedy_deadline = deadline;
+    if (deadline != std::chrono::steady_clock::time_point::max() &&
+        options_.greedy_deadline_fraction > 0.0 &&
+        options_.greedy_deadline_fraction < 1.0) {
+        const auto span = deadline - t0;
+        greedy_deadline =
+            t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                     std::chrono::duration<double>(span) *
+                     options_.greedy_deadline_fraction);
+    }
+
     while (!remaining.empty() && epoch < options_.max_epochs) {
-        if (std::chrono::steady_clock::now() > deadline) {
-            timed_out = true;
-            report.failures.reserve(report.failures.size() + remaining.size());
-            for (int i : remaining) {
-                RouteFailure f;
-                f.net = tasks[i].net;
-                const NetInfo* n = board_.find_net(tasks[i].net);
-                f.net_name = n ? n->name : "?";
-                f.a = tasks[i].a;
-                f.b = tasks[i].b;
-                f.reason = "timeout";
-                fill_plane_fields(f, tasks[i]);
-                fill_pair_fields(f, tasks[i], board_);
-                if (n) {
-                    bool dummy = false;
-                    f.required_current_a =
-                        resolver_.current().effective_current(*n, board_.defaults, dummy);
-                    auto ordered = ViaBundlePlanner::ordered_styles(
-                        resolver_, tasks[i].net,
-                        LayerSpan{board_.layers.front().id, board_.layers.back().id});
-                    if (!ordered.empty()) {
-                        f.via_style = ordered.front().name;
-                        f.vias_required = ViaBundlePlanner::required_count(
-                            resolver_, ordered.front(), tasks[i].net);
-                    }
-                }
-                report.failures.push_back(std::move(f));
-                int ni = net_index(tasks[i].net);
-                if (ni >= 0) net_ok[ni] = 0;
-            }
-            remaining.clear();
+        if (std::chrono::steady_clock::now() > greedy_deadline) {
+            // NOT timed_out: the run still has clock left, and the recovery
+            // stage below is entitled to it. Only a true global-deadline
+            // overrun is reported as a timeout.
+            if (std::chrono::steady_clock::now() > deadline) timed_out = true;
             break;
         }
         const auto t_epoch_start = stage_now();
@@ -2831,6 +2828,24 @@ RouteReport RouterEngine::run() {
         fill_pair_fields(f, task, board_);
         auto it = last_attempt.find(attempt_key(task));
         const CandidateRoute* last = it != last_attempt.end() ? &it->second : nullptr;
+        // Issue #43: an unfinished task on a run whose clock ran out was never given a
+        // fair attempt, so `timeout` is the honest reason -- not "unattempted"
+        // (which implies the scheduler starved it) and not "unreachable" (which
+        // claims the geometry is impossible). The greedy loop now yields to
+        // recovery rather than clearing `remaining`, so this attribution is what
+        // reports the deadline.
+        //
+        // ONLY when there was no attempt at all: a task that was genuinely
+        // searched and failed keeps its real diagnosis (expansions, frontier,
+        // fallback reason), because that evidence is what the next fix is built
+        // from. Blanket-labelling every leftover "timeout" would throw it away.
+        if (timed_out && !last) {
+            f.reason = "timeout";
+            report.failures.push_back(std::move(f));
+            int ni = net_index(task.net);
+            if (ni >= 0) net_ok[ni] = 0;
+            continue;
+        }
         if (!last) {
             f.reason = "unattempted";
             // A task whose pad could not escape has a definitive cause; say
