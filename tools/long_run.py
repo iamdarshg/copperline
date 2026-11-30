@@ -50,8 +50,17 @@ def main():
         stripped = None
         stem = r.get("path")
         if stem:
-            cand = os.path.join(args.out, f"{board}.stripped.json")
-            raw = os.path.join(args.out, f"{board}.raw.json")
+            # Issue #44: name the artifacts by the harness's UNIQUE index, not by
+            # the source basename. corpus_harness.py writes `bNNN_stripped.json`
+            # / `bNNN_report.json` precisely because two distinct sources can
+            # share a basename (A/foo.kicad_pcb and B/foo.kicad_pcb); using
+            # `foo.kicad_pcb` here made both boards share one file, so the second
+            # board's report overwrote the first and the persisted long_run.json
+            # mixed them up. `row_index` is the harness's own bNNN number.
+            tag = (f"b{int(r['row_index']):03d}"
+                   if r.get("row_index") is not None else board)
+            cand = os.path.join(args.out, f"{tag}.stripped.json")
+            raw = os.path.join(args.out, f"{tag}.raw.json")
             p = subprocess.run([ROUTER, "import", stem, "--output", raw,
                                 "--json"], capture_output=True, text=True,
                                timeout=900)
@@ -65,7 +74,7 @@ def main():
         if not stripped:
             print(f"{board}: no stripped board", flush=True)
             continue
-        rep = os.path.join(args.out, f"{board}.rep.json")
+        rep = os.path.join(args.out, f"{tag}.rep.json")
         t0 = time.time()
         timed_out = False
         try:

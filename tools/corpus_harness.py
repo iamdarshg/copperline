@@ -89,7 +89,8 @@ def main():
         p, imp_s, imp_to = run([ROUTER, "import", path, "--output", raw, "--json"],
                                600)
         if imp_to or not os.path.exists(raw):
-            rows.append(dict(board=name, path=path, status="IMPORT_FAILED",
+            rows.append(dict(board=name, path=path, row_index=idx,
+                             status="IMPORT_FAILED",
                              detail=((p.stdout or p.stderr)[:160] if p else "timeout"),
                              import_s=round(imp_s, 1)))
             print(f"{idx:3d} {name[:34]:34s} IMPORT_FAILED", flush=True)
@@ -140,7 +141,12 @@ def main():
                 violations = len(v.get("violations", []))
             except Exception:
                 pass
-        rows.append(dict(board=name, path=path, nets=nets, pads=pads,
+        # Issue #44: record the harness's own bNNN index. `path` is unique but
+        # `board` (the basename) is not, and downstream tools used the basename
+        # for artifact names, so two distinct sources sharing a filename
+        # collided in long_run.py.
+        rows.append(dict(board=name, path=path, row_index=idx, nets=nets,
+                         pads=pads,
                          layers=layers, src=src, input_legal=input_legal,
                          input_violations=input_viol, status=status,
                          connected=conn, total=total, legal=legal,

@@ -56,12 +56,34 @@ def import_board(path, workdir, idx):
 
 
 def signature(b):
+    """Coarse identity used to drop near-duplicate boards.
+
+    Issue #43: the fields alone (rounded size, layer/net/pad counts) are a very
+    weak identity -- two completely different boards of the same size with the
+    same counts collide. A content digest over the pad POSITIONS, pad geometry
+    and net membership is added so the signature can only match boards that are
+    actually the same layout. Order is normalised (sorted) so an import-order
+    difference does not fabricate a difference.
+    """
     w = round(b["board"]["width_mm"], 1)
     h = round(b["board"]["height_mm"], 1)
-    nets = len(b.get("nets", []))
-    pads = sum(len(n.get("terminals", [])) for n in b.get("nets", []))
+    nets = b.get("nets", [])
+    pads = 0
+    items = []
+    for n in nets:
+        nm = n.get("name")
+        for t in n.get("terminals", []):
+            pads += 1
+            items.append((nm,
+                          round(t.get("x_mm", 0.0), 3),
+                          round(t.get("y_mm", 0.0), 3),
+                          t.get("layer"),
+                          round(t.get("pad_w_mm", 0.0), 3),
+                          round(t.get("pad_h_mm", 0.0), 3)))
+    items.sort(key=lambda x: (str(x[0]), x[1], x[2], -1 if x[3] is None else x[3]))
+    digest = hashlib.sha256(repr(items).encode("utf-8")).hexdigest()[:16]
     layers = len(b.get("layers", []))
-    return f"{w}x{h}|{layers}L|{nets}n|{pads}p"
+    return (f"{w}x{h}|{layers}L|{len(nets)}n|{pads}p|{digest}")
 
 
 def input_drc(raw, workdir, idx):
@@ -108,18 +130,24 @@ def main():
             meta.append(dict(path=path, reason="no_pads", pads=pads, nets=nets))
             continue
         sig = signature(b)
-        if sig in seen_sig:
-            meta.append(dict(path=path, reason="duplicate_signature",
-                             signature=sig, kept=seen_sig[sig]))
-            continue
+        # Issue #43: do NOT consult the signature table before this board has
+        # been validated. The old order dropped a candidate purely on its
+        # dimensions/counts, and an ILLEGAL board still populated the table, so
+        # a later LEGAL board with the same coarse shape was discarded without
+        # ever being verified.
         legal, viol, _stripped = input_drc(raw, work, idx)
         if legal is None:
             meta.append(dict(path=path, reason="verify_failed", signature=sig))
             continue
         if not legal:
+            # Deliberately does NOT claim the signature: an illegal board must
+            # not shadow a legal board of the same coarse shape.
             meta.append(dict(path=path, reason="input_illegal",
                              signature=sig, violations=viol))
-            seen_sig[sig] = path
+            continue
+        if sig in seen_sig:
+            meta.append(dict(path=path, reason="duplicate_signature",
+                             signature=sig, kept=seen_sig[sig]))
             continue
         seen_sig[sig] = path
         # Collapse revisions that differ only in net count: keep one board per
