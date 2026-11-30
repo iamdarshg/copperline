@@ -419,6 +419,46 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
             }
             double bbox = (bound.x2 - bound.x1) * (bound.y2 - bound.y1);
             bound.non_rect_outline = v.size() > 4 || std::fabs(std::fabs(area) / 2.0 - bbox) > bbox * 1e-6;
+        } else if (const SexprNode* pth = bnode->find_child("path")) {
+            // Issue #50: KiCad's Specctra export writes the outline as
+            //   (boundary (path pcb 0  x1 y1  x2 y2  ...  x1 y1))
+            // i.e. a PATH rather than a rect or polygon, so a DSN exported by
+            // KiCad stopped at "DSN: missing (structure (boundary ...)) extents".
+            // Layout: head "path", then a layer/type ATOM, then the width as one
+            // numeric atom, then coordinate PAIRS. Both leading tokens are
+            // skipped explicitly rather than by a global "first numeric" scan,
+            // because the width itself is numeric and would otherwise be read as
+            // the first x coordinate.
+            std::size_t k = 1;
+            while (k < pth->children.size() &&
+                   !is_number_atom(pth->children[k].get())) {
+                ++k;  // layer / type name ("pcb", "signal", ...)
+            }
+            if (k < pth->children.size()) ++k;  // the path width
+            double ax1 = 0, ay1 = 0, ax2 = 0, ay2 = 0;
+            std::size_t pts = 0;
+            for (; k + 1 < pth->children.size(); k += 2) {
+                if (!is_number_atom(pth->children[k].get())) break;
+                if (!is_number_atom(pth->children[k + 1].get())) break;
+                double x = atom_num(pth, k), y = atom_num(pth, k + 1);
+                if (pts == 0) {
+                    ax1 = ax2 = x;
+                    ay1 = ay2 = y;
+                } else {
+                    ax1 = std::min(ax1, x);
+                    ay1 = std::min(ay1, y);
+                    ax2 = std::max(ax2, x);
+                    ay2 = std::max(ay2, y);
+                }
+                ++pts;
+            }
+            if (pts >= 3 && ax2 > ax1 && ay2 > ay1) {
+                bound.ok = true;
+                bound.x1 = ax1;
+                bound.y1 = ay1;
+                bound.x2 = ax2;
+                bound.y2 = ay2;
+            }
         }
     }
 
@@ -695,6 +735,20 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
                 }
                 out.push_back(g);
             };
+        // Library-scope padstacks (KiCad layout). Keyed under the empty part
+        // name; `lookup_padstack` below falls back to it for any image.
+        for (const SexprNode* ps : lib->find_all("padstack")) {
+            const std::string id = atom_str(ps, 1, "");
+            if (id.empty()) continue;
+            std::vector<PadShapeGeom>& shapes = padstacks[""][norm_name(id)];
+            for (const SexprNode* sh : ps->find_all("shape"))
+                for (const auto& s : sh->children)
+                    if (!s->is_atom) add_shape(s.get(), shapes);
+            for (const auto& s : ps->children)
+                if (!s->is_atom && s->head() != "shape" && s->head() != "padstack" &&
+                    s->head() != "attach")
+                    add_shape(s.get(), shapes);
+        }
             for (const SexprNode* ps : img->find_all("padstack")) {
                 std::string id = atom_str(ps, 1, "");
                 if (id.empty()) continue;
@@ -707,24 +761,89 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
                     if (!s->is_atom && s->head() != "shape" && s->head() != "padstack")
                         add_shape(s.get(), shapes);
             }
+            // Issue #50: KiCad writes padstacks at LIBRARY level as siblings of
+            // the images, not nested inside them:
+            //   (library
+            //     (image C_0402_1005Metric (pin Round[...] 1 -480 0) ...)
+            //     (padstack Round[A]Pad_500_um (shape (circle F.Cu 500)) ...))
+            // so per-image (pin ...) padstack ids resolve against the library
+            // table. Without this every real KiCad DSN reported
+            // "references unknown padstack(s) ... assumed 0.3mm squares".
             for (const SexprNode* pin : img->find_all("pin")) {
-                std::string pad = atom_str(pin, 1, "");
-                // (pin <pad> [<padstack>] <x> <y> [<rot>]): a padstack id sits
-                // between the pad name and the coordinates when present.
-                bool has_ps = pin->children.size() >= 5 && !is_number_atom(pin->children[2].get());
-                std::string ps = has_ps ? atom_str(pin, 2, "") : "";
-                std::size_t xi = has_ps ? 3 : 2;
+                // Issue #50: pin children mix ATOMS and LISTS. KiCad writes an
+                // optional `(rotate <deg>)` list before the pad name:
+                //   (pin RoundRect[T]Pad_560x620_um_0  1 -480 0)
+                //   (pin RoundRect[T]Pad_360x250_um_0  (rotate 180) 1 -420 0)
+                // so EVERY positional index shifts when a pad is rotated; the
+                // old code read children[1]/[2] and reported
+                // `DSN: image '<name>' has no pin '1'` for rotated footprints.
+                // Collect the atoms first and index into those.
+                std::vector<const std::string*> atoms;
+                atoms.reserve(pin->children.size());
+                for (const auto& ch : pin->children) {
+                    if (ch->is_atom) atoms.push_back(&ch->atom);
+                }
+                // atoms[0] is "pin"; the remaining atoms are either
+                //   canonical: <padstack> <pad> <x> <y> [<rot>]
+                //   legacy:    <pad> [<padstack>] <x> <y> [<rot>]
+                if (atoms.size() < 4) continue;
+                auto is_num = [](const std::string& a) {
+                    double v = 0.0;
+                    return parse_number(a, v);
+                };
+                std::string pad;
+                std::string ps;
+                std::size_t xi = 0;
+                bool has_ps = false;
+                const bool a1_numeric = is_num(*atoms[1]);
+                const bool a2_numeric = atoms.size() > 2 && is_num(*atoms[2]);
+                bool a1_is_padstack = false;
+                if (auto pit0 = padstacks.find(part); pit0 != padstacks.end())
+                    a1_is_padstack = pit0->second.count(norm_name(*atoms[1])) != 0;
+                // Specctra's canonical order puts the PADSTACK first, and a
+                // padstack id is never numeric; our own legacy fixtures put the
+                // (numeric) pad first. So a NON-numeric first atom is canonical.
+                // An earlier revision also required the pad name to be numeric,
+                // which broke thermal-via pads named "17@1" (KiCad writes those
+                // for one pad fanned into several drill sites) -- they fell into
+                // the legacy branch and the padstack id was taken as the pad.
+                if (!a1_numeric && atoms.size() > 2) {
+                    // canonical: (pin padstack pad x y ...)
+                    ps = *atoms[1];
+                    pad = *atoms[2];
+                    xi = 3;
+                    has_ps = true;
+                } else {
+                    // legacy: (pin pad [padstack] x y ...)
+                    pad = *atoms[1];
+                    xi = 2;
+                    if (atoms.size() >= 5 && !a2_numeric) {
+                        ps = *atoms[2];
+                        xi = 3;
+                        has_ps = true;
+                    }
+                }
+                (void)a1_is_padstack;
+                if (pad.empty() || xi + 1 >= atoms.size()) continue;
                 PadGeom g;
-                g.x = u2mm(atom_num(pin, xi));
-                g.y = u2mm(atom_num(pin, xi + 1));
-                // Choose the shape for the layer the pad lives on (first match,
-                // deterministic document order), else the first declared.
+                g.x = u2mm(std::strtod(atoms[xi]->c_str(), nullptr));
+                g.y = u2mm(std::strtod(atoms[xi + 1]->c_str(), nullptr));
                 if (!ps.empty()) {
                     const std::vector<PadShapeGeom>* shapes = nullptr;
-                    auto pit = padstacks.find(part);
-                    if (pit != padstacks.end()) {
-                        auto sit = pit->second.find(norm_name(ps));
-                        if (sit != pit->second.end()) shapes = &sit->second;
+                    if (auto pit = padstacks.find(part); pit != padstacks.end()) {
+                        if (auto sit = pit->second.find(norm_name(ps));
+                            sit != pit->second.end())
+                            shapes = &sit->second;
+                    }
+                    // Issue #50: KiCad declares padstacks at LIBRARY scope, so
+                    // fall back to the shared table when the image has none.
+                    if (shapes == nullptr) {
+                        if (auto pit = padstacks.find(std::string());
+                            pit != padstacks.end()) {
+                            if (auto sit = pit->second.find(norm_name(ps));
+                                sit != pit->second.end())
+                                shapes = &sit->second;
+                        }
                     }
                     if (shapes && !shapes->empty()) {
                         const PadShapeGeom* chosen = &shapes->front();
@@ -756,14 +875,44 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
     std::map<std::string, Placed> placed;  // ref -> placement
     bool warned_rotation = false;
     if (const SexprNode* pl = pcb->find_child("placement")) {
+        // Two placements dialects must both work, and they are distinguished by
+        // whether the COMPONENT head names a library image:
+        //
+        //   KiCad / canonical Specctra -- head is the FOOTPRINT, one block holds
+        //   many references:
+        //     (component C_0402_1005Metric
+        //       (place C33 63000 -43500 front 0 (PN 100n))
+        //       (place C80 88500 -61750 front 0 (PN 220n)))
+        //
+        //   This repo's own fixtures -- head is the REF, the (place ...) head is
+        //   the part, one reference per block:
+        //     (component U1 (place P 0 100 front 0))
+        //
+        // The library image table is the decisive test: if the component head is
+        // an image name the canonical form is in force.
         for (const SexprNode* comp : pl->find_all("component")) {
-            std::string ref = atom_str(comp, 1, "");
-            if (const SexprNode* plc = comp->find_child("place")) {
+            const std::string head = atom_str(comp, 1, "");
+            if (head.empty()) continue;
+            std::string head_img = head;
+            if (const std::size_t dc = head_img.find("::"); dc != std::string::npos)
+                head_img = head_img.substr(0, dc);
+            const bool canonical = images.count(head_img) != 0;
+            for (const SexprNode* plc : comp->find_all("place")) {
+                const std::string pname = atom_str(plc, 1, "");
+                if (pname.empty()) continue;
                 Placed p;
-                p.part = atom_str(plc, 1, "");
+                std::string ref;
+                if (canonical) {
+                    // (place <REF> <x> <y> <side> <rot> ...)
+                    ref = pname;
+                    p.part = head_img;
+                } else {
+                    // (place <PART> <x> <y> <side> <rot> ...)
+                    ref = head;
+                    p.part = pname;
+                }
                 p.x = u2mm(atom_num(plc, 2));
                 p.y = u2mm(atom_num(plc, 3));
-                // (place <part> <x> <y> <front|back> <rotation>)
                 p.rot_deg = atom_num(plc, 5, 0.0);
                 if (!warned_rotation && std::fabs(p.rot_deg) > 1e-9) {
                     result.warnings.push_back(
@@ -784,6 +933,7 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
         NetInfo net;
         net.id = next_net++;
         net.name = p.name;
+        std::vector<Terminal> pending_terms;
         auto cit = classes.find(p.cls);
         if (cit != classes.end()) {
             const DsnClassRule& cr = cit->second;
@@ -881,12 +1031,37 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
             t.layer = top_layer;
             t.component = ref;
             t.pin = pad;
+            // Staged locally: a net that is rejected below (single-pin nets,
+            // Issue #50) must not leave orphan terminals pointing at a net id
+            // that was never pushed, or `requiredTraceWidth: unknown net`
+            // fires later. Appended only once the net is accepted.
+            pending_terms.push_back(t);
+        }
+        // Issue #50: a single-pin net needs no copper, and KiCad's Specctra
+        // export writes one per unused pad as
+        // `(net "unconnected-(FL40-NC-Pad3)" ...)`. Rejecting the file over
+        // those made every real KiCad DSN import impossible. A net with NO
+        // pins is still an error (that IS a malformed file).
+        if (pending_terms.empty())
+            throw BoardError(InputKind::kInvalid,
+                             "DSN: net '" + net.name + "' has no pins");
+        if (pending_terms.size() < 2) {
+            result.warnings.push_back(
+                "dsn: net '" + net.name + "' has 1 pin; skipped (a single-pad "
+                "net needs no copper)");
+            continue;
+        }
+        // net.id was assigned above, so the staged terminals already carry the
+        // right net id; ids stay contiguous because `next_net` only advances
+        // for the loops that reach here... it does not, so compact it.
+        net.id = static_cast<NetId>(board.nets.size());
+        net.terminals.clear();
+        for (Terminal& t : pending_terms) {
+            t.net = net.id;
+            t.id = next_term++;
             board.terminals.push_back(t);
             net.terminals.push_back(t.id);
         }
-        if (net.terminals.size() < 2)
-            throw BoardError(InputKind::kInvalid,
-                             "DSN: net '" + net.name + "' needs >= 2 pins");
         board.nets.push_back(std::move(net));
     }
 

@@ -53,6 +53,19 @@ std::vector<std::string> tail_atoms(const SexprNode* n) {
     return out;
 }
 
+// Issue #50: is this token a plain integer? KiCad 10 writes a pad's net as
+// `(net "GND")` with NO number, where earlier versions wrote
+// `(net 12 "GND")`. Probing the token avoids throwing on the name form.
+bool is_integer_atom(const std::string& tok) {
+    if (tok.empty()) return false;
+    std::size_t i = (tok[0] == '-' || tok[0] == '+') ? 1 : 0;
+    if (i >= tok.size()) return false;
+    for (; i < tok.size(); ++i) {
+        if (tok[i] < '0' || tok[i] > '9') return false;
+    }
+    return true;
+}
+
 struct KicadNetClass {
     std::string name;
     double clearance_mm = -1;
@@ -70,6 +83,10 @@ struct PendingPad {
     double sx = 0, sy = 0;  // size
     bool has_net = false;
     int net = -1;
+    // Issue #50: KiCad 10 writes `(net "GND")` with no number, so a pad may
+    // carry a net NAME only. Both forms are recorded and resolved later.
+    bool has_net_name = false;
+    std::string net_name;
     std::vector<std::string> layers;
     bool has_size = false;
 };
@@ -130,6 +147,9 @@ class KicadImport {
     bool have_edge_ = false;
     double edge_x1_ = 0, edge_y1_ = 0, edge_x2_ = 0, edge_y2_ = 0;
     int next_net_id_ = 0;
+    // Issue #50: name-only nets (KiCad 10) get descending synthetic numbers so
+    // they can never collide with a real, file-supplied net number.
+    int next_synthetic_net_ = -100000;
     int next_term_id_ = 0;
     int zone_seq_ = 0;  // unique island id per imported copper zone
     bool warned_zone_ = false;
@@ -181,9 +201,21 @@ class KicadImport {
         for (const SexprNode* n : pcb->find_all("net")) {
             auto atoms = tail_atoms(n);
             if (atoms.size() < 1) continue;
-            int number = static_cast<int>(num(atoms[0], "net"));
-            std::string name = atoms.size() > 1 ? atoms[1] : "";
-            net_names_[number] = name;
+            // Issue #50: KiCad 10 writes the net DECLARATION as `(net "GND")`
+            // with no number, so `num(atoms[0], "net")` threw
+            // `bad number 'GND' in net` and rejected the whole board. Accept
+            // both forms: `(net 12 "GND")` and `(net "GND")`. A name-only net
+            // gets a synthetic number that cannot collide with a real one.
+            int number;
+            std::string name;
+            if (is_integer_atom(atoms[0])) {
+                number = static_cast<int>(num(atoms[0], "net"));
+                name = atoms.size() > 1 ? atoms[1] : "";
+            } else {
+                name = atoms[0];
+                number = next_synthetic_net_--;
+            }
+            if (!name.empty()) net_names_[number] = name;
             if (number == 0) continue;  // unconnected
             NetInfo net;
             net.id = next_net_id_++;
@@ -315,8 +347,21 @@ class KicadImport {
         if (const SexprNode* net = pad->find_child("net")) {
             auto v = tail_atoms(net);
             if (!v.empty()) {
-                p.net = static_cast<int>(num(v[0], "pad net"));
-                p.has_net = true;
+                // Issue #50: `(net 12 "GND")` is the classic form; KiCad 10
+                // writes `(net "GND")` with no number at all. Calling num() on
+                // the name threw `bad number 'GND' in pad net` and rejected the
+                // whole board, so probe the token instead.
+                if (is_integer_atom(v[0])) {
+                    p.net = static_cast<int>(num(v[0], "pad net"));
+                    p.has_net = true;
+                    if (v.size() > 1) {
+                        p.net_name = v[1];
+                        p.has_net_name = true;
+                    }
+                } else {
+                    p.net_name = v[0];
+                    p.has_net_name = true;
+                }
             }
         }
         if (const SexprNode* layers = pad->find_child("layers")) {
@@ -329,9 +374,19 @@ class KicadImport {
             }
             if (!keep.empty()) p.layers = keep;
         }
-        if (!p.has_net || p.net == 0) return;  // unconnected / mechanical pad
-        auto nit = net_num_to_id_.find(p.net);
-        if (nit == net_num_to_id_.end()) {
+        // Issue #50: resolve by NAME first (KiCad 10 has no numbers), then fall
+        // back to the number. A pad with neither is unconnected/mechanical.
+        NetId resolved = -1;
+        if (p.has_net_name && !p.net_name.empty()) {
+            auto it = net_name_to_id_.find(p.net_name);
+            if (it != net_name_to_id_.end()) resolved = it->second;
+        }
+        if (resolved < 0) {
+            if (!p.has_net || p.net == 0) return;  // unconnected / mechanical
+            auto it = net_num_to_id_.find(p.net);
+            if (it != net_num_to_id_.end()) resolved = it->second;
+        }
+        if (resolved < 0) {
             warn("pad " + ref + ":" + p.number + " on unknown net; skipped");
             return;
         }
@@ -403,7 +458,7 @@ class KicadImport {
         for (LayerId lid : copper) {
             Terminal t;
             t.id = next_term_id_++;
-            t.net = nit->second;
+            t.net = resolved;
             t.pos = {mm_to_nm(px), mm_to_nm(py)};
             t.layer = lid;
             t.pad_w_nm = mm_to_nm(p.sx);
