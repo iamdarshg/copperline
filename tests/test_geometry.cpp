@@ -124,4 +124,39 @@ CT_TEST(pad_gap_roundrect_uses_corner_radius) {
     CT_CHECK(oval_gap < mm_to_nm(0.25));
 }
 
+// Issue #39: pad_gap_nm must be SYMMETRIC and must rotate B's oval core
+// exactly once. The old code folded the -90 deg axis swap into `rel` AND then
+// subtracted another pi/2 from B's segment direction, so a vertical-A vs
+// horizontal-B pair measured 0.900 mm one way and 0.500 mm the other, against a
+// true edge gap of 2.5 - 0.4 - 0.8 - 0.8 = 0.5 mm. That overestimated copper
+// clearance by the core half-length, i.e. by 0.4 mm on a 1.6x2.4 mm oval.
+CT_TEST(pad_gap_is_symmetric_for_rotated_ovals) {
+    Terminal a;
+    a.pos = {0, 0};
+    a.pad_w_nm = mm_to_nm(1.6);
+    a.pad_h_nm = mm_to_nm(2.4);
+    a.shape = PadShape::kOval;  // vertical oval: core along Y, r = 0.8 mm
+    a.net = 1;
+    a.layer = 0;
+    a.rotation_deg = 0.0;
+    Terminal b;
+    b.pos = {mm_to_nm(2.5), 0};
+    b.pad_w_nm = mm_to_nm(2.4);
+    b.pad_h_nm = mm_to_nm(1.6);
+    b.shape = PadShape::kOval;  // horizontal oval: core along X, r = 0.8 mm
+    b.net = 2;
+    b.layer = 0;
+    b.rotation_deg = 0.0;
+
+    const Coord ab = pad_gap_nm(a, b);
+    const Coord ba = pad_gap_nm(b, a);
+    // Mandatory symmetry: the gap is a property of the PAIR.
+    CT_CHECK(ab == ba);
+    // True edge gap is 2.5 - 0.4 (a's core) - 0.8 (a's radius) - 0.8 (b's
+    // radius) = 0.5 mm; b's core runs across the separation line so it does not
+    // shorten the gap. Tolerance is rounding only.
+    CT_CHECK(ab > mm_to_nm(0.499));
+    CT_CHECK(ab < mm_to_nm(0.501));
+}
+
 int main() { return copperline::test::run_all_tests(); }

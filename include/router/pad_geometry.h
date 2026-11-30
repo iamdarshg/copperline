@@ -381,16 +381,26 @@ inline Coord pad_gap_nm(const Terminal& a, const Terminal& b) {
         rel -= kPi / 2.0;
     }
 
-    auto core_points = [](const PadCore& c, double cx, double cy, double ang,
-                          bool a_vertical) {
+    auto core_points = [](const PadCore& c, double cx, double cy, double ang) {
         std::vector<std::pair<double, double>> pts;
         switch (c.kind) {
             case PadCore::Kind::kPoint:
                 pts.emplace_back(cx, cy);
                 break;
             case PadCore::Kind::kSegment: {
+                // Issue #39: do NOT subtract another pi/2 when `a_vertical`.
+                // The axes swap above rotates the whole frame by -90 deg AND
+                // already folds that -90 deg into `rel`, so `ang` is the
+                // direction in the normalised frame. Subtracting again made B's
+                // oval core point along the wrong axis, which broke the
+                // mandatory symmetry pad_gap_nm(a,b) == pad_gap_nm(b,a) and
+                // OVERESTIMATED clearance by up to the core half-length.
+                //
+                // Measured before the fix on two unrotated ovals (A 1.6x2.4 mm
+                // vertical at the origin, B 2.4x1.6 mm horizontal at 2.5 mm):
+                // pad_gap_nm(A,B) = 0.900000 mm but pad_gap_nm(B,A) = 0.500000
+                // mm, where the true edge gap is 2.5 - 0.4 - 0.8 - 0.8 = 0.5 mm.
                 double dir = ang + (c.vertical ? kPi / 2.0 : 0.0);
-                if (a_vertical) dir -= kPi / 2.0;
                 for (double s : {-1.0, 1.0})
                     pts.emplace_back(cx + s * c.hx * std::cos(dir),
                                      cy + s * c.hx * std::sin(dir));
@@ -413,8 +423,10 @@ inline Coord pad_gap_nm(const Terminal& a, const Terminal& b) {
     // folded into the scene rotation above, so it must not be applied twice.
     PadCore ca_pts = ca;
     ca_pts.vertical = false;
-    const auto pa = core_points(ca_pts, 0.0, 0.0, 0.0, false);
-    const auto pb = core_points(cb, bx, by, rel, ca.vertical);
+    const auto pa = core_points(ca_pts, 0.0, 0.0, 0.0);
+    // Issue #39: `rel` is the direction in A's NORMALISED frame (the -90 deg
+    // axis swap is already folded into it above), so it is used directly.
+    const auto pb = core_points(cb, bx, by, rel);
 
     double dist = 1e18;
     if (pa.size() == 1 && pb.size() == 1) {

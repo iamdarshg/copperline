@@ -1201,6 +1201,24 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         const std::vector<Point>& path = guide.level_paths.back();
         // Clipped attempts around the corridor (widening), then the
         // unrestricted exact fallback on the full graph.
+        //
+        // Issue #45: the widening ladder SATURATES long before the attempt
+        // count is exhausted, and every post-saturation attempt is a wasted
+        // full-board rebuild. Measured on drone-arm main (140x100 mm board,
+        // budget hier_tube_half_mm=20, hier_window_attempts=4): the ladder is
+        // 20, 80, 320, 1280 mm half-widths, i.e. from the THIRD attempt on the
+        // tube is wider than the board, the corridor clip keeps every base, and
+        // the build is bit-identical to the unrestricted graph built again on
+        // the next line. 28 of 33 failing tasks recorded window_attempts=4, so
+        // the run paid 2 redundant full builds per failed attempt -- 1389
+        // builds for 122 candidates (11.4 per candidate).
+        //
+        // Once the tube provably contains the whole board the clip cannot
+        // remove anything, so the loop stops and the unrestricted fallback
+        // below serves the same graph. This is a pure work-removal: the
+        // identical graph would have been rebuilt and searched again.
+        const Rect bb = snapshot.bounds();
+        const Coord span = std::max(bb.width(), bb.height());
         int attempts = std::max(1, hier_cfg.max_window_attempts);
         Coord tube = hier_cfg.tube_half_nm;
         for (int attempt = 0; attempt < attempts; ++attempt) {
@@ -1216,6 +1234,9 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
                     attempt == 0 ? "guided" : "guided_expanded";
                 break;
             }
+            // Saturated: a tube at least the board's diagonal cannot clip any
+            // base, so widening further rebuilds the same unrestricted graph.
+            if (tube >= span) break;
             tube *= 4;
         }
         if (!res.found) {
