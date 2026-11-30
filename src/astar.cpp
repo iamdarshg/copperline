@@ -99,10 +99,26 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
     };
     std::vector<std::vector<Came>> came(n, std::vector<Came>(5));
 
+    // Issue #42: layer-aware goal distance. `manhattan()` is 2D, so a node sitting
+    // exactly above/below the goal coordinate on ANOTHER copper layer reports 0
+    // even though reaching the goal still needs at least one via. That is why 16
+    // of the 38 drone-arm failures reported frontier_gap_mm=0.000000 while never
+    // being `found`: the search saturated the goal's (x,y) on the wrong layer and
+    // the report read that as "arrived". A via costs real copper and real time,
+    // so charge a flat penalty for the layer difference. This keeps the estimate
+    // ADMISSIBLE (it never overstates the true remaining cost: any route between
+    // two layers must change layer, and a via is the cheapest way to do so), so
+    // A* optimality is preserved while the frontier stops lying.
+    const Coord kViaPenalty = 2000000;  // 2.0 mm of copper per layer change
+    auto layer_aware = [&](int node, int dst_node) -> Coord {
+        Coord h = manhattan(graph.nodes()[node].p, graph.nodes()[dst_node].p);
+        if (graph.nodes()[node].layer != graph.nodes()[dst_node].layer) h += kViaPenalty;
+        return h;
+    };
     auto heuristic = [&](int node) -> Coord {
         Coord best = std::numeric_limits<Coord>::max();
         for (int d : valid_dsts) {
-            Coord h = manhattan(graph.nodes()[node].p, graph.nodes()[d].p);
+            Coord h = layer_aware(node, d);
             if (h < best) best = h;
         }
         if (best == std::numeric_limits<Coord>::max()) best = 0;
@@ -117,7 +133,7 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
     auto goal_dist = [&](int node) -> Coord {
         Coord best = std::numeric_limits<Coord>::max();
         for (int d : valid_dsts) {
-            Coord h = manhattan(graph.nodes()[node].p, graph.nodes()[d].p);
+            Coord h = layer_aware(node, d);
             if (h < best) best = h;
         }
         return best == std::numeric_limits<Coord>::max() ? 0 : best;
