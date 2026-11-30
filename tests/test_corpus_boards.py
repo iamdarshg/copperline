@@ -59,11 +59,28 @@ def safe_name(name):
     return name.replace("/", "_").replace("\\", "_").replace(" ", "_")
 
 
+def router_identity(router):
+    """Content identity of the router executable.
+
+    Issue #48: this USED to be (st_size, int(st_mtime)), which is filesystem
+    metadata, not a content identity. Two different builds collide whenever the
+    sizes match and both were produced inside the same second -- exactly what a
+    rebuild-and-rerun loop does -- so the gate could reuse a report from a
+    different executable and report PASS for a binary that was never run.
+    Hashing the bytes is the only honest identity; the file is a few MB and this
+    runs once per invocation.
+    """
+    h = hashlib.sha256()
+    with open(router, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def cache_key(board_path, budget, router):
     h = hashlib.sha256(open(board_path, "rb").read()).hexdigest()
-    st = os.stat(router)
     return (f"{h}:{budget['max_epochs']}:{budget['max_search_nodes']}:"
-            f"{SEED}:{st.st_size}:{int(st.st_mtime)}")
+            f"{SEED}:{router_identity(router)}")
 
 
 def cache_load(cache_dir, name, key):
@@ -228,7 +245,17 @@ def main():
             continue
         board = os.path.join(ROOT, entry["input"])
         if not os.path.exists(board):
-            print(f"SKIP {name}: missing input {entry['input']}")
+            # Issue #47: a missing input is a FAILURE, not a skip. This used to
+            # `continue` without recording anything, so a frozen board that
+            # disappeared silently stopped being tested while CTest stayed
+            # green; if EVERY selected board was missing, `rows` and `failures`
+            # were both empty and the script printed "PASS: 0/0 boards held the
+            # bar" and exited 0.
+            why = f"missing input {entry['input']}"
+            print(f"FAIL {name}: {why}")
+            legal_failures.append(f"{name}: {why}")
+            complete_failures.append(f"{name}: {why}")
+            rows.append((name, "MISSING", "-", "-", "-", why))
             continue
 
         key = cache_key(board, budget, router)
@@ -300,6 +327,14 @@ def main():
 
     failed = False
     print()
+    # Issue #47: an EMPTY run cannot pass. If every selected board was missing,
+    # or --only matched nothing, `rows` is empty and both gates used to print
+    # "PASS (0/0 boards ...)" and exit 0 -- a campaign that tested nothing
+    # reported success. Zero tested boards is a harness failure, not a verdict.
+    if not rows:
+        print("corpus campaign: FAIL (0 boards were tested; "
+              "nothing was verified)")
+        return 1
     if args.gate in ("legal", "all"):
         ok = len(rows) - len(legal_failures)
         if legal_failures:

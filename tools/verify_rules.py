@@ -40,6 +40,7 @@ def main():
     ap.add_argument("--no-em", action="store_true")
     args = ap.parse_args()
     os.makedirs(WORK, exist_ok=True)
+    failures = []
 
     for idx, board in enumerate(args.boards):
         paths = board if os.path.exists(board) else (glob.glob(board) or [None])[0]
@@ -48,9 +49,23 @@ def main():
             continue
         print(f"\n=== {os.path.basename(paths)}")
         raw = os.path.join(WORK, f"r{idx}_raw.json")
+        # Issue #46: clear this board's artifacts first. The paths are reused
+        # across invocations, so a failed command used to be followed by parsing
+        # the PREVIOUS run's output -- a stale report could satisfy the check.
+        for stale in (raw,
+                      os.path.join(WORK, f"r{idx}_strip.json"),
+                      os.path.join(WORK, f"r{idx}_routed.json"),
+                      os.path.join(WORK, f"r{idx}_rep.json")):
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
         p, to = run([ROUTER, "import", paths, "--output", raw, "--json"], 600)
-        if to or not os.path.exists(raw):
-            print("  import failed")
+        # Exit status is the verdict, not file existence: a command that fails
+        # after writing a partial file must not be read as success.
+        if to or p is None or p.returncode != 0 or not os.path.exists(raw):
+            print(f"  import FAILED (exit={None if p is None else p.returncode})")
+            failures.append(f"{os.path.basename(paths)}: import failed")
             continue
         b = json.load(open(raw))
         defaults = b.get("defaults") or {}
@@ -61,13 +76,21 @@ def main():
         # Required widths per net from the analyzer (same resolver the router uses).
         pa, _ = run([ROUTER, "analyze", raw, "--json"], 600)
         required = {}
-        if pa and pa.stdout.strip().startswith("{"):
+        analyze_ok = False
+        if pa is not None and pa.returncode == 0 and pa.stdout.strip().startswith("{"):
             try:
                 ad = json.loads(pa.stdout)
                 for n in ad.get("nets", []):
                     required[n.get("name")] = n.get("required_width_mm")
+                analyze_ok = bool(ad.get("nets"))
             except Exception:
-                pass
+                analyze_ok = False
+        # Issue #46: without analyzer data the width check silently skipped
+        # every trace and printed "0 below required width", which reads as a
+        # pass. Report it as NOT CHECKED and fail instead.
+        if not analyze_ok:
+            print("  width check: NOT CHECKED (analyze produced no net data)")
+            failures.append(f"{os.path.basename(paths)}: width check not run")
 
         b["traces"] = []
         b["vias"] = []
@@ -81,8 +104,16 @@ def main():
                       "--memory-budget-mb", str(args.budget_mb),
                       "--timeout", str(args.timeout), "--output", routed,
                       "--report", rep], args.timeout + 90)
+        # Issue #46: `r{idx}_rep.json` was cleared above, so its presence is now
+        # genuine evidence that THIS run wrote it. Exit codes 0/4/7 are real
+        # outcomes (ok / incomplete / budget exhausted); 2/3/5/6 are failures.
         if to or not os.path.exists(rep):
             print("  route: no report (timeout)")
+            failures.append(f"{os.path.basename(paths)}: route produced no report")
+            continue
+        if pr is not None and pr.returncode in (2, 3, 6):
+            print(f"  route: FAILED (exit={pr.returncode})")
+            failures.append(f"{os.path.basename(paths)}: route exit {pr.returncode}")
             continue
         d = json.load(open(rep))
         v = d.get("verification") or {}
@@ -105,8 +136,12 @@ def main():
         print(f"  route: {d.get('status')} {d.get('connected_terminals')}/"
               f"{d.get('total_terminals')} legal={v.get('legal')} "
               f"violations={len(v.get('violations', []))}")
-        print(f"  high-current/rules: {len(widths)} nets routed, "
-              f"{len(thin)} below required width")
+        if analyze_ok:
+            print(f"  high-current/rules: {len(widths)} nets routed, "
+                  f"{len(thin)} below required width")
+            if thin:
+                failures.append(f"{os.path.basename(paths)}: {len(thin)} nets "
+                                f"below required width")
         for t in thin[:5]:
             print(f"    THIN {t[0]} {t[1]}mm < {t[2]}mm")
 
@@ -138,6 +173,19 @@ def main():
                 print(f"  thermal: {th.get('nets_pass')}/{th.get('nets_checked')} "
                       f"nets pass, worst junction {worst:.1f}C")
 
+    # Issue #46: this harness used to exit 0 no matter what happened, so a board
+    # whose import or analyze failed reported a clean bill of health. Any
+    # recorded failure -- failed command, missing net data, thin copper -- is
+    # now a non-zero exit.
+    print()
+    if failures:
+        print(f"verify_rules: FAIL ({len(failures)} problem(s))")
+        for f in failures:
+            print("  " + f)
+        return 1
+    print("verify_rules: PASS (all checks ran)")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

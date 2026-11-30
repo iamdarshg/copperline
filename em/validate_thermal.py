@@ -99,10 +99,22 @@ def net_joule_w(net: dict, traces: list, cfg: dict) -> dict:
 
     length = 0.0
     width = 0.2
+    # Issue #45: series resistance of a net is the SUM of its segments'
+    # resistances, not one bar of the net's widest width. The old code kept only
+    # `max(width)`, so a narrow bottleneck in series with wide copper was
+    # erased and R came out too low (junction temperature under-predicted).
+    # Resistance is additive per segment: R = rho * sum(L_i / (w_i * t)).
+    # `width` is retained as the net's widest segment for the AC/skin reference.
+    series_len_over_width = 0.0
     for tr in traces:
-        length += ((tr["x2_mm"] - tr["x1_mm"]) ** 2 +
+        seg_len = ((tr["x2_mm"] - tr["x1_mm"]) ** 2 +
                    (tr["y2_mm"] - tr["y1_mm"]) ** 2) ** 0.5
-        width = max(width, tr.get("width_mm", 0.2))
+        seg_w = tr.get("width_mm", 0.2)
+        if seg_w <= 0:
+            seg_w = 0.2
+        length += seg_len
+        series_len_over_width += seg_len * 1e-3 / (seg_w * 1e-3)
+        width = max(width, seg_w)
 
     rho = th.copper_resistivity(20.0)
     a_dc = width * t_cu
@@ -113,7 +125,10 @@ def net_joule_w(net: dict, traces: list, cfg: dict) -> dict:
     # here inflated the resistance ~12x at 2.45 GHz and produced junction
     # temperatures like 443 C for 2 A in a 0.5 mm trace (physically ~60 C).
     # The skin ratio stays as an RF reference (r_rf_ohm), not as the DC model.
-    r_ohm = rho * (length * 1e-3) / (a_dc * 1e-6) if a_dc > 0 else 0.0
+    # Series R from the per-segment sum (exact for series copper); the
+    # uniform-width formula is kept as the AC reference only.
+    r_ohm = (rho * series_len_over_width / (t_cu * 1e-3)
+             if series_len_over_width > 0 else 0.0)
     r_rf = r_ohm / ratio if ratio > 0 else 0.0
     joule = current * current * r_ohm
     return {
