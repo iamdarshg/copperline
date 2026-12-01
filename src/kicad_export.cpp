@@ -8,6 +8,7 @@
 #include "router/board.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <sstream>
@@ -141,11 +142,25 @@ std::string board_to_kicad_pcb(const Board& board) {
             return a->id < b->id;
         });
         // Merge same (pin, pos, size) across layers -> thru-hole.
+        //
+        // Issue #61: the merge key and the emitted pad MUST carry the true pad
+        // shape, rotation and corner radius. This writer used to emit every pad
+        // as `rect` with no rotation, which silently inflated a 0.25 mm
+        // roundrect on a 0.40 mm BGA pitch into a full square. Measured on
+        // drone-arm main: the router reported COMPLETE and its own verifier
+        // reported 0 violations, but re-verifying the EMITTED file found 211
+        // clearance violations, all of them pad-vs-copper (152 pad/trace, 40
+        // pad/pad, 18 pad/via, 1 trace/via) and all attributable to the square
+        // approximation of round pads. The board the router reasoned about was
+        // legal; the board it wrote out was not.
         struct Merged {
             std::string pin;
             NetId net = -1;
             Point pos{};
             Coord w = 0, h = 0;
+            PadShape shape = PadShape::kRect;
+            double rot = 0.0;
+            Coord corner_r = 0;
             std::vector<LayerId> layers;
         };
         std::vector<Merged> merged;
@@ -153,7 +168,8 @@ std::string board_to_kicad_pcb(const Board& board) {
             bool joined = false;
             for (auto& m : merged) {
                 if (m.pin == t->pin && m.pos == t->pos && m.w == t->pad_w_nm &&
-                    m.h == t->pad_h_nm) {
+                    m.h == t->pad_h_nm && m.shape == t->shape &&
+                    m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm) {
                     if (std::find(m.layers.begin(), m.layers.end(), t->layer) ==
                         m.layers.end())
                         m.layers.push_back(t->layer);
@@ -168,6 +184,9 @@ std::string board_to_kicad_pcb(const Board& board) {
                 m.pos = t->pos;
                 m.w = t->pad_w_nm;
                 m.h = t->pad_h_nm;
+                m.shape = t->shape;
+                m.rot = t->rotation_deg;
+                m.corner_r = t->corner_r_nm;
                 m.layers.push_back(t->layer);
                 merged.push_back(m);
             }
@@ -192,17 +211,54 @@ std::string board_to_kicad_pcb(const Board& board) {
             std::snprintf(yb, sizeof(yb), "%.6f", py);
             std::sort(const_cast<std::vector<LayerId>&>(m.layers).begin(),
                       const_cast<std::vector<LayerId>&>(m.layers).end());
+            // True KiCad pad shape keyword, plus the angle/rounding atoms KiCad
+            // needs to reproduce the geometry the router reasoned about.
+            const char* shape_kw = "rect";
+            switch (m.shape) {
+                case PadShape::kCircle: shape_kw = "circle"; break;
+                case PadShape::kOval: shape_kw = "oval"; break;
+                case PadShape::kRoundRect: shape_kw = "roundrect"; break;
+                case PadShape::kRect: shape_kw = "rect"; break;
+            }
+            // KiCad pad angles are degrees, any multiple of 90 is legal; emit
+            // only when non-zero so unrotated pads stay byte-stable.
+            std::string rot_atom;
+            {
+                double norm = m.rot;
+                while (norm >= 360.0) norm -= 360.0;
+                while (norm < 0.0) norm += 360.0;
+                if (std::abs(norm) > 1e-9) {
+                    char rb[64];
+                    std::snprintf(rb, sizeof(rb), "%.6f", norm);
+                    rot_atom = std::string(" ") + rb;
+                }
+            }
+            // roundrect only: KiCad requires (roundrect_rratio <0..0.5>) or the
+            // corner radius as a ratio of the smaller pad dimension.
+            std::string rr_atom;
+            if (m.shape == PadShape::kRoundRect && m.corner_r > 0) {
+                const Coord minor = std::min(m.w, m.h);
+                if (minor > 0) {
+                    double ratio = static_cast<double>(m.corner_r) /
+                                   static_cast<double>(minor);
+                    if (ratio > 0.5) ratio = 0.5;
+                    char cb[64];
+                    std::snprintf(cb, sizeof(cb), " (roundrect_rratio %.6f)", ratio);
+                    rr_atom = cb;
+                }
+            }
             if (m.layers.size() >= 2) {
-                os << "    (pad \"" << esc(m.pin) << "\" thru_hole rect (at " << xb << " " << yb
-                   << ") (size " << mm_str(m.w) << " " << mm_str(m.h) << ") (layers";
+                os << "    (pad \"" << esc(m.pin) << "\" thru_hole " << shape_kw << " (at " << xb
+                   << " " << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h)
+                   << ")" << rr_atom << " (layers";
                 for (LayerId l : m.layers) os << " \"" << esc(layer_of(l)) << "\"";
                 os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
                    << item_uuid(tstamp++) << "\"))\n";
             } else {
                 std::string ln = layer_of(m.layers.front());
-                os << "    (pad \"" << esc(m.pin) << "\" smd rect (at " << xb << " " << yb
-                   << ") (size " << mm_str(m.w) << " " << mm_str(m.h) << ") (layers \"" << esc(ln)
-                   << "\"";
+                os << "    (pad \"" << esc(m.pin) << "\" smd " << shape_kw << " (at " << xb << " "
+                   << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h) << ")"
+                   << rr_atom << " (layers \"" << esc(ln) << "\"";
                 if (ln == "F.Cu") os << " \"F.Paste\" \"F.Mask\"";
                 if (ln == "B.Cu") os << " \"B.Paste\" \"B.Mask\"";
                 os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
