@@ -943,8 +943,56 @@ RouteReport RouterEngine::run() {
     // Regenerate one net's tasks from current committed components. Only
     // affected multi-terminal nets are touched (§4). Returns true when the
     // remaining set changed.
+    // Issue #67: build_route_tree is O(elements^2) per net (collect_net_copper
+    // pairs every pad/trace/via against every other). Measured on the SDR
+    // board: /GND with 767 terminals + 523 traces costs **2745 ms per call**,
+    // and regenerate_net is entered for every accepted net of every epoch.
+    // Rip-up does not only append, so a plain COUNT is not a sound fingerprint
+    // (removing one trace and adding another leaves it unchanged). Hash the
+    // actual geometry instead: the scan is O(all traces) rather than
+    // O(elements^2), and an unchanged hash proves the same copper, hence the
+    // same tree, hence nothing to do.
+    struct NetRegenMemo {
+        std::uint64_t copper = 0;
+    };
+    std::map<NetId, NetRegenMemo> regen_memo;
+    auto copper_fingerprint = [&](NetId net) -> std::uint64_t {
+        std::uint64_t h = 1469598103934665603ULL;  // FNV-1a 64 offset basis
+        auto mix = [&h](std::uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ULL;
+        };
+        mix(static_cast<std::uint64_t>(1));
+        for (const auto& tr : board_.traces) {
+            if (tr.net != net) continue;
+            mix(static_cast<std::uint64_t>(tr.segment().a.x));
+            mix(static_cast<std::uint64_t>(tr.segment().a.y));
+            mix(static_cast<std::uint64_t>(tr.segment().b.x));
+            mix(static_cast<std::uint64_t>(tr.segment().b.y));
+            mix(static_cast<std::uint64_t>(tr.layer) + 1);
+            mix(static_cast<std::uint64_t>(tr.width_nm));
+        }
+        mix(static_cast<std::uint64_t>(2));
+        for (const auto& v : board_.vias) {
+            if (v.net != net) continue;
+            mix(static_cast<std::uint64_t>(v.pos.x));
+            mix(static_cast<std::uint64_t>(v.pos.y));
+            mix(static_cast<std::uint64_t>(v.top_layer) + 1);
+            mix(static_cast<std::uint64_t>(v.bottom_layer) + 1);
+            mix(static_cast<std::uint64_t>(v.outer_d_nm));
+        }
+        return h;
+    };
     auto regenerate_net = [&](NetId net) -> bool {
         if (!is_multi_net(net)) return false;
+        // Issue #67: the expensive call comes FIRST nothing -- check the memo
+        // before paying for build_route_tree.
+        const std::uint64_t copper_now = copper_fingerprint(net);
+        {
+            auto memo_it = regen_memo.find(net);
+            if (memo_it != regen_memo.end() && memo_it->second.copper == copper_now)
+                return false;  // copper untouched: same tree, same answers
+        }
         std::vector<int> old_rem;
         for (int ti : remaining)
             if (tasks[ti].net == net) old_rem.push_back(ti);
@@ -974,14 +1022,18 @@ RouteReport RouterEngine::run() {
         // arbiter; on the devboard 159837 of 162597.
         const std::vector<std::vector<TermId>> comps =
             net_terminal_components(board_, net);
-        std::vector<std::string> old_keys, fresh_keys;
+        std::vector<std::string> old_keys;
         for (int ti : old_rem) old_keys.push_back(key_of(tasks[ti]));
+        std::sort(old_keys.begin(), old_keys.end());
+        std::vector<std::string> fresh_keys;
         for (auto& t : fresh.tasks) {
             if (task_satisfied_with(board_, t, comps)) continue;
             fresh_keys.push_back(key_of(t));
         }
-        std::sort(old_keys.begin(), old_keys.end());
         std::sort(fresh_keys.begin(), fresh_keys.end());
+        // Remember the copper either way: the tree for THIS copper has now
+        // been built, so a later entry with the same copper needs no rebuild.
+        regen_memo[net].copper = copper_now;
         if (old_keys == fresh_keys) return false;
         // Supersede stale tasks for this net.
         {
