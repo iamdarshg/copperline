@@ -160,3 +160,29 @@ CT_TEST(pad_gap_is_symmetric_for_rotated_ovals) {
 }
 
 int main() { return copperline::test::run_all_tests(); }
+
+// Issue #55 class 1: an endpoint-only segment distance scores a genuine
+// interior crossing as "never touch". Both are exact here, and this pins it.
+CT_TEST(seg_seg_dist_handles_interior_crossing_and_overlap) {
+    // Horizontal y=5 from x=0..10 crossing vertical x=5 from y=0..10: they
+    // share (5,5) at their INTERIORS, touching no endpoint of either.
+    Segment h{{mm_to_nm(0.0), mm_to_nm(5.0)}, {mm_to_nm(10.0), mm_to_nm(5.0)}};
+    Segment v{{mm_to_nm(5.0), mm_to_nm(0.0)}, {mm_to_nm(5.0), mm_to_nm(10.0)}};
+    CT_CHECK(seg_seg_dist2(h, v) == 0);
+    CT_CHECK(seg_intersects_seg(h, v));
+
+    // Collinear overlap: endpoints all outside the other segment's span.
+    Segment a{{mm_to_nm(0.0), mm_to_nm(5.0)}, {mm_to_nm(10.0), mm_to_nm(5.0)}};
+    Segment b{{mm_to_nm(4.0), mm_to_nm(5.0)}, {mm_to_nm(14.0), mm_to_nm(5.0)}};
+    CT_CHECK(seg_seg_dist2(a, b) == 0);
+
+    // T-junction: b's endpoint lands on a's interior.
+    Segment c{{mm_to_nm(0.0), mm_to_nm(0.0)}, {mm_to_nm(10.0), mm_to_nm(0.0)}};
+    Segment d{{mm_to_nm(5.0), mm_to_nm(0.0)}, {mm_to_nm(5.0), mm_to_nm(5.0)}};
+    CT_CHECK(seg_seg_dist2(c, d) == 0);
+
+    // Disjoint parallel pair 2 mm apart: 2 mm, not 0.
+    Segment e{{mm_to_nm(0.0), mm_to_nm(0.0)}, {mm_to_nm(5.0), mm_to_nm(0.0)}};
+    Segment f{{mm_to_nm(0.0), mm_to_nm(2.0)}, {mm_to_nm(5.0), mm_to_nm(2.0)}};
+    CT_CHECK(seg_seg_dist2(e, f) == (Coord)((__int128)mm_to_nm(2.0) * mm_to_nm(2.0)));
+}

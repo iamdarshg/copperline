@@ -406,3 +406,40 @@ CT_TEST(island_decomposition_uses_edge_distance_not_centreline) {
     // Overlapping copper is ONE island, so there is no cross-island row.
     for (const auto& n : vr.island_nets) CT_CHECK(n.net != 0);
 }
+
+// Issue #55 class 2: zone copper must be in the obstacle model. A via site that
+// a track/pad/via-only model thinks is clear, but that sits on a foreign pour,
+// must be rejected -- otherwise every candidate there is a short.
+CT_TEST(foreign_pour_is_an_obstacle_for_via_sites) {
+    ElectricalContext ctx;
+    test::reset_term_ids();
+    Board b = test::base_2layer();
+    b.nets.push_back(test::make_net(0, "/SIG"));
+    b.nets.push_back(test::make_net(1, "/GND"));
+    b.defaults.clearance_nm = mm_to_nm(0.2);
+
+    // A GND pour covering the right half of the board.
+    PlaneZone z;
+    z.id = 0;
+    z.net = 1;
+    z.layer = 0;
+    z.poly = {{mm_to_nm(10.0), mm_to_nm(0.0)},
+              {mm_to_nm(20.0), mm_to_nm(0.0)},
+              {mm_to_nm(20.0), mm_to_nm(20.0)},
+              {mm_to_nm(10.0), mm_to_nm(20.0)}};
+    b.planes.push_back(z);
+
+    // A SIG trace well inside the pour: illegal, because the pour is copper.
+    b.traces.push_back({0, 0, {mm_to_nm(12.0), mm_to_nm(5.0)},
+                        {mm_to_nm(18.0), mm_to_nm(5.0)}, mm_to_nm(0.25)});
+    test::add_terminal(b, 0, 12.0, 5.0, 0, 0.25);
+    test::add_terminal(b, 0, 18.0, 5.0, 0, 0.25);
+
+    RuleResolver r = RuleResolver::defaults_for(b);
+    BoardVerifier v;
+    VerifyResult vr = v.verify(b, r, ctx);
+    bool clearance_hit = false;
+    for (const auto& x : vr.violations)
+        if (x.type == "clearance") clearance_hit = true;
+    CT_CHECK(clearance_hit);
+}
