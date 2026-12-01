@@ -389,6 +389,15 @@ struct BoardDefaults {
     // passes, because the DRC floor was never imported at all.
     // 0 = unset (no floor imported) -> fall back to trace_width_nm.
     Coord min_track_width_nm = 0;
+    // Issue #62: KiCad's design_settings.rules.min_track_width can be an
+    // EXPLICIT 0, which means "this design imposes no minimum track width".
+    // That is a real, different state from "key missing" -- the dev board
+    // ships `min_track_width: 0.0` with `min_clearance: 0.08` and draws 0.100
+    // mm and 0.127 mm traces; KiCad's own DRC reports 0 width violations. We
+    // first read that 0 as unset and invented 442 `0.100000mm below
+    // 0.127000mm` violations. When this flag is set the width check is
+    // skipped entirely; clearance, keepout and via rules still apply.
+    bool width_floor_absent = false;
     Coord clearance_nm = mm_to_nm(0.15);
     // DRC acceptance tolerance. KiCad's `design_settings.rules.max_error`
     // (0.005mm on every real board here) is not a manufacture floor -- it is

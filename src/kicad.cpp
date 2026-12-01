@@ -792,6 +792,33 @@ class KicadImport {
             }
             if (first) continue;
             warn("keepout rule area approximated by bounding box");
+            // Issue #63: a KiCad keepout rule area declares WHICH objects it
+            // forbids via (tracks|vias|pads|copperpour|footprints) allowed /
+            // not_allowed. The importer used to ignore those atoms and record
+            // every rule area as KeepoutKind::kAll, i.e. a wall against
+            // everything. Measured on the dev board: it carries two
+            // SOURCE_BACKED_ANALOG_REPAIR ..._PLANE_KEEPOUT areas whose body is
+            // `(tracks allowed) (vias allowed) (pads allowed) (copperpour
+            // not_allowed)` -- they forbid only ZONE COPPER, which is a pour
+            // constraint, yet we reported 36 `trace enters keepout` violations
+            // KiCad's own DRC does not. Read the atoms and skip a rule area
+            // that forbids none of the objects this router places.
+            auto allowed = [&](const char* key) -> bool {
+                const SexprNode* ko = z->find_child("keepout");
+                if (ko == nullptr) return true;  // absent atom: KiCad default
+                const SexprNode* a = ko->find_child(key);
+                if (a == nullptr) return true;
+                const std::vector<std::string> t = tail_atoms(a);
+                return !t.empty() && t.front() == "allowed";
+            };
+            const bool blocks_tracks = !allowed("tracks");
+            const bool blocks_vias = !allowed("vias");
+            const bool blocks_pads = !allowed("pads");
+            if (!blocks_tracks && !blocks_vias && !blocks_pads) continue;
+            KeepoutKind kk = KeepoutKind::kAll;
+            if (!blocks_tracks && blocks_vias) kk = KeepoutKind::kVia;
+            else if (blocks_tracks && !blocks_vias) kk = KeepoutKind::kWire;
+            else if (!blocks_tracks && !blocks_vias && blocks_pads) kk = KeepoutKind::kPlace;
             for (const auto& l : layers) {
                 LayerId lid = copper_layer(l, true);
                 if (lid < 0) continue;
@@ -799,6 +826,7 @@ class KicadImport {
                 k.rect = {mm_to_nm(x1), mm_to_nm(y1), mm_to_nm(x2), mm_to_nm(y2)};
                 k.layer = lid;
                 k.reason = "kicad-keepout";
+                k.kind = kk;
                 result_.board.keepouts.push_back(k);
             }
         }
@@ -973,6 +1001,7 @@ class KicadPcbImporterImpl : public BoardImporter {
             double clearance_mm = -1.0;
             double via_dia_mm = -1.0;
             double via_drill_mm = -1.0;
+            double track_width_mm = -1.0;
         };
         std::map<std::string, ClassRules> classes;
         struct PatternRule {
@@ -989,6 +1018,7 @@ class KicadPcbImporterImpl : public BoardImporter {
                     r.clearance_mm = c.get_number("clearance", -1.0);
                     r.via_dia_mm = c.get_number("via_diameter", -1.0);
                     r.via_drill_mm = c.get_number("via_drill", -1.0);
+                    r.track_width_mm = c.get_number("track_width", -1.0);
                     classes[name] = r;
                 }
             }
@@ -1006,6 +1036,21 @@ class KicadPcbImporterImpl : public BoardImporter {
         if (hard_min_width_mm >= 0.0)
             board.defaults.min_track_width_nm = mm_to_nm(hard_min_width_mm);
 
+        // Issue #62: `min_track_width: 0` is an EXPLICIT "no minimum" in KiCad,
+        // not a missing key. The dev board ships exactly that (`min_track_width
+        // 0.0`, `min_clearance 0.08`) while drawing both 0.100 mm and 0.127 mm
+        // traces, and KiCad's own DRC reports ZERO width violations on it.
+        // Reading the 0 as "unset" fell back to our built-in 0.20 mm default;
+        // substituting the Default class width instead still reported 442
+        // `0.100000mm below 0.127000mm` hits, because the class width is the
+        // interactive default, not a floor. The honest reading is that this
+        // design imposes no width floor at all, so the verifier must not
+        // invent one -- record that state and skip the check.
+        if (hard_min_width_mm == 0.0) {
+            board.defaults.min_track_width_nm = 0;
+            board.defaults.width_floor_absent = true;
+        }
+
         // Resolve the Default class FIRST so its clearance can serve as the
         // board default when design_settings is absent (older project files).
         auto cls = [&](const std::string& n) -> const ClassRules* {
@@ -1021,6 +1066,12 @@ class KicadPcbImporterImpl : public BoardImporter {
             // a 0 means "inherit", not "zero-sized via".
             if (d->via_dia_mm > 0.0) board.defaults.via_outer_nm = mm_to_nm(d->via_dia_mm);
             if (d->via_drill_mm > 0.0) board.defaults.via_hole_nm = mm_to_nm(d->via_drill_mm);
+            // Issue #62: when the design imposes no width floor, the class
+            // `track_width` is still the right PREFERENCE for new copper --
+            // routing 0.20 mm on a board drawn at 0.127 mm would needlessly
+            // consume corridor space (and looks wrong on the board).
+            if (board.defaults.width_floor_absent && d->track_width_mm > 0.0)
+                board.defaults.trace_width_nm = mm_to_nm(d->track_width_mm);
         }
 
         if (patterns.empty()) return;

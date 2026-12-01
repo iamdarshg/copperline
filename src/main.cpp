@@ -149,6 +149,39 @@ void emit_json(const Flags& f, const JsonValue& v) {
     if (!f.pretty) std::cout << "\n";
 }
 
+// Issue #61 fallout: KiCad keeps design rules in a SIBLING project file, not in
+// the .kicad_pcb. Writing only the board therefore produces an output that
+// verifies against our built-in defaults instead of the rules it was routed
+// against -- measured on drone-arm main, the emitted board reported one
+// clearance violation at 0.124524 mm against a 0.125 mm rule, while the input
+// board carries `max_error 0.005` and passes the same pair by 476 nm. The
+// copper was identical in both files; only the rule context differed.
+//
+// So whenever we write a .kicad_pcb, carry the input's project sidecars next to
+// it (same stem, same suffix). A missing sidecar is not an error: boards
+// authored programmatically legitimately have none.
+void copy_project_sidecars(const std::string& input_path, const std::string& output_path,
+                           std::vector<std::string>& copied) {
+    auto stem = [](const std::string& p) {
+        const std::size_t slash = p.find_last_of("/\\");
+        const std::size_t dot = p.find_last_of('.');
+        if (dot == std::string::npos || (slash != std::string::npos && dot < slash))
+            return p;
+        return p.substr(0, dot);
+    };
+    const std::string in_stem = stem(input_path);
+    const std::string out_stem = stem(output_path);
+    if (in_stem == out_stem) return;  // in-place rewrite: sidecars already there
+    for (const char* ext : {".kicad_pro", ".kicad_dru", ".kicad_prl"}) {
+        std::string body;
+        std::string err;
+        const std::string from = in_stem + ext;
+        if (!read_file(from, body, err)) continue;  // absent is fine
+        const std::string to = out_stem + ext;
+        if (write_file(to, body, err)) copied.push_back(to);
+    }
+}
+
 JsonValue error_json(const std::string& code, const std::string& message) {
     JsonValue o = JsonValue::object();
     o["schema"] = "copperline/error/1";
@@ -1532,6 +1565,18 @@ int cmd_route(const Flags& f) {
             std::string payload = board_to_kicad_pcb(routed);
             output_bytes += payload.size();
             ok = write_file(f.output, payload, err);
+            if (ok) {
+                // Issue #61: a board is only legal against the rules in its
+                // sibling .kicad_pro. Carry those sidecars to the new stem so
+                // `router verify <output>` reproduces the decision we made.
+                std::vector<std::string> sidecars;
+                copy_project_sidecars(f.board, f.output, sidecars);
+                if (!sidecars.empty()) {
+                    JsonValue arr = JsonValue::array();
+                    for (const auto& s : sidecars) arr.as_array().push_back(s);
+                    rj["sidecars"] = arr;
+                }
+            }
         } else {
             std::string payload = serialize_json(board_to_json(routed), true);
             output_bytes += payload.size();

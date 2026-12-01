@@ -1214,11 +1214,12 @@ bool BoardVerifier::has_local_violation(const Board& board,
                                         const ElectricalContext& ctx, NetId net,
                                         const Rect& area) const {
     // Width + off-board over the touched net's traces (exact predicates).
+    const bool width_floor_absent = board.defaults.width_floor_absent;
     for (const auto& t : board.traces) {
         if (t.net != net) continue;
         std::string source;
         Coord need = resolver.requiredTraceWidth(t.net, t.layer, ctx, &source);
-        if (t.width_nm < need) return true;
+        if (!width_floor_absent && t.width_nm < need) return true;
         Rect r = t.segment().bounds().expanded(t.width_nm / 2);
         if (!board.bounds().contains(r)) return true;
     }
@@ -1596,10 +1597,16 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
     }
 
     // ---- Width + via rules ----
+    // Issue #62: an EXPLICIT `min_track_width: 0` in the project means the
+    // design imposes no width floor (the dev board is exactly this: 0.0 in
+    // design_settings, 0.100/0.127 mm traces, and 0 width violations from
+    // KiCad's own DRC). Inventing a floor from our defaults or from the net
+    // class interactive width reported 442 phantom hits on that board.
+    const bool width_floor_absent = board.defaults.width_floor_absent;
     for (const auto& t : board.traces) {
         std::string source;
         Coord need = resolver.requiredTraceWidth(t.net, t.layer, ctx, &source);
-        if (t.width_nm < need) {
+        if (!width_floor_absent && t.width_nm < need) {
             const NetInfo* n = board.find_net(t.net);
             Violation v;
             v.type = "width";
