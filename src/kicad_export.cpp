@@ -112,11 +112,24 @@ std::string board_to_kicad_pcb(const Board& board) {
     os << ")\n";
     for (const NetInfo* n : nets) {
         if (!n->has_min_width && !n->has_min_clearance) continue;
-        Coord w = n->has_min_width ? n->min_width_nm : board.defaults.trace_width_nm;
         Coord c = n->has_min_clearance ? n->min_clearance_nm : board.defaults.clearance_nm;
+        // Issue #64: emit `trace_width` ONLY when the net carries a real floor.
+        // Our KiCad importer reads a class `trace_width` back as a hard
+        // MINIMUM (NetInfo::has_min_width), while in KiCad it is only the
+        // interactive-routing default. Writing `board.defaults.trace_width_nm`
+        // into a class that exists purely for its CLEARANCE therefore invented
+        // a 0.20 mm floor on every patterned net of the 8-layer microarch
+        // board (which draws 0.09 mm signal copper and declares
+        // min_track_width 0.09): the routed file re-verified with 347
+        // `trace width 0.090000mm below 0.200000mm required for net ...`
+        // violations that neither the input board nor KiCad reports. Omitting
+        // the atom leaves the class without a width floor on re-import, which
+        // is exactly the state the input was in.
         os << "  (net_class \"Copperline_" << sanitize_class(n->name) << "\" \"" << esc(n->name)
-           << "\" (clearance " << mm_str(c) << ") (trace_width " << mm_str(w) << ") (via_dia "
-           << mm_str(board.defaults.via_outer_nm) << ") (via_drill "
+           << "\" (clearance " << mm_str(c) << ")";
+        if (n->has_min_width)
+            os << " (trace_width " << mm_str(n->min_width_nm) << ")";
+        os << " (via_dia " << mm_str(board.defaults.via_outer_nm) << ") (via_drill "
            << mm_str(board.defaults.via_hole_nm) << "))\n";
     }
 
@@ -248,10 +261,31 @@ std::string board_to_kicad_pcb(const Board& board) {
                 }
             }
             if (m.layers.size() >= 2) {
-                os << "    (pad \"" << esc(m.pin) << "\" thru_hole " << shape_kw << " (at " << xb
+                // Issue #65: a pad on MORE THAN ONE but not all copper layers
+                // must NOT be written as `thru_hole`. Our importer expands any
+                // `thru_hole` pad to EVERY copper layer (`src/kicad.cpp` clears
+                // the declared list and pushes all `b.layers` ids), so writing
+                // a 2-layer pad as thru_hole round-trips it into a 4-layer pad.
+                // Measured on the SDR board: 130 source pads declare
+                // `(layers "*.Cu")` -- real all-layer heatsink pads -- and 125
+                // other pads span only F.Cu/B.Cu. Emitting every multi-layer
+                // pad as thru_hole put GND copper on In1.Cu/In2.Cu that the
+                // as-drawn board never had, and the emitted file re-verified
+                // with 25 clearance violations ("-0.075000mm below 0.095000mm
+                // between GND (pad, L1) and ...") that neither the input nor
+                // KiCad reports. Emit the explicit declared layer list for a
+                // partial span; reserve `thru_hole` for a genuine full span.
+                std::size_t span = 0;
+                for (LayerId l : m.layers) (void)l, ++span;
+                const bool all_layers = span >= board.layers.size();                os << "    (pad \"" << esc(m.pin) << "\" "
+                   << (all_layers ? "thru_hole " : "smd ") << shape_kw << " (at " << xb
                    << " " << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h)
                    << ")" << rr_atom << " (layers";
-                for (LayerId l : m.layers) os << " \"" << esc(layer_of(l)) << "\"";
+                if (all_layers) {
+                    os << " \"*.Cu\"";
+                } else {
+                    for (LayerId l : m.layers) os << " \"" << esc(layer_of(l)) << "\"";
+                }
                 os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
                    << item_uuid(tstamp++) << "\"))\n";
             } else {
