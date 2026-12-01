@@ -966,10 +966,18 @@ RouteReport RouterEngine::run() {
                        : "-";
             return key;
         };
+        // Issue #66: one grouping for the whole net. `task_already_connected`
+        // rebuilds all same-net copper per call (collect_net_copper pairs every
+        // element against every other), and this lambda is called once per
+        // affected net per epoch while the loops below test EVERY fresh task.
+        // Measured on the SDR board: arb_regen_ms 209230 of a 210256 ms
+        // arbiter; on the devboard 159837 of 162597.
+        const std::vector<std::vector<TermId>> comps =
+            net_terminal_components(board_, net);
         std::vector<std::string> old_keys, fresh_keys;
         for (int ti : old_rem) old_keys.push_back(key_of(tasks[ti]));
         for (auto& t : fresh.tasks) {
-            if (task_already_connected(board_, t)) continue;
+            if (task_satisfied_with(board_, t, comps)) continue;
             fresh_keys.push_back(key_of(t));
         }
         std::sort(old_keys.begin(), old_keys.end());
@@ -989,7 +997,7 @@ RouteReport RouterEngine::run() {
             remaining = std::move(kept);
         }
         for (auto& t : fresh.tasks) {
-            if (task_already_connected(board_, t)) continue;
+            if (task_satisfied_with(board_, t, comps)) continue;
             ConnectionTask nt = t;
             int pos = static_cast<int>(tasks.size());
             nt.index = static_cast<int>(fresh.tasks.size() > 0 ? pos : pos);
@@ -1657,6 +1665,14 @@ RouteReport RouterEngine::run() {
             }
         }
 
+        // Issue #66: group each affected net's copper ONCE for this epoch
+        // instead of once per task. `task_already_connected` rebuilds the whole
+        // net (collect_net_copper is O(elements^2)) and this loop asks it about
+        // every still-open task of every affected net.
+        std::map<NetId, std::vector<std::vector<TermId>>> epoch_comps;
+        std::set<NetId> accepted_nets;
+        for (std::size_t k : arb.accepted) accepted_nets.insert(tasks[batch_idx[k]].net);
+        for (NetId n : accepted_nets) epoch_comps[n] = net_terminal_components(board_, n);
         std::vector<int> next_remaining;
         for (int ti : remaining) {
             bool accepted = false;
@@ -1671,8 +1687,18 @@ RouteReport RouterEngine::run() {
             // (fail_count never rises) and the run spins to the deadline.
             // Pair-corridor tasks are exempt: their connectivity is completed
             // by materialization, not by the accepted corridor itself.
-            if (accepted && (tasks[ti].is_pair_corridor ||
-                             task_already_connected(board_, tasks[ti]))) {
+            bool satisfied = false;
+            if (accepted) {
+                if (tasks[ti].is_pair_corridor) {
+                    satisfied = true;
+                } else {
+                    auto it = epoch_comps.find(tasks[ti].net);
+                    satisfied = it != epoch_comps.end()
+                                    ? task_satisfied_with(board_, tasks[ti], it->second)
+                                    : task_already_connected(board_, tasks[ti]);
+                }
+            }
+            if (satisfied) {
                 task_done[ti] = 1;
             } else {
                 if (ti < (int)in_batch.size() && in_batch[ti]) fail_count[ti]++;

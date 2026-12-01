@@ -87,6 +87,23 @@ std::vector<std::vector<TermId>> net_terminal_components(const Board& board, Net
 bool terminals_connected(const Board& board, NetId net, TermId a, TermId b);
 bool task_already_connected(const Board& board, const ConnectionTask& task);
 
+// Issue #66: the two calls above rebuild ALL of a net's same-net copper on
+// every invocation (collect_net_copper pairs every pad/trace/via/plane against
+// every other). Asking them one task at a time is O(tasks x copper), which
+// dominated the arbiter: measured on the SDR board `arb_regen_ms` was 209230 of
+// a 210256 ms arbiter, and on the devboard 159837 of 162597 -- i.e. ~35% and
+// ~27% of the whole 600 s run spent re-answering the same question. When many
+// tasks of ONE net must be tested against ONE board state, group once and use
+// these:
+bool terminals_connected_in(const std::vector<std::vector<TermId>>& comps, TermId a,
+                            TermId b);
+// Same answer as task_already_connected(), given the net's component grouping.
+// Pair-corridor and plane-target tasks still consult the board directly because
+// they need plane identity, not just terminal grouping; everything else is
+// answered from `comps` alone.
+bool task_satisfied_with(const Board& board, const ConnectionTask& task,
+                         const std::vector<std::vector<TermId>>& comps);
+
 // Nearest legal contact points on the target component's committed copper
 // (trace endpoints/midpoints, via positions, member pads) to the source
 // terminal. Sorted by (manhattan, x, y, layer), truncated to max_n.

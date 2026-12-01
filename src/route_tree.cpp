@@ -198,6 +198,17 @@ bool terminals_connected(const Board& board, NetId net, TermId a, TermId b) {
     return false;
 }
 
+bool terminals_connected_in(const std::vector<std::vector<TermId>>& comps, TermId a,
+                            TermId b) {
+    if (a == b) return true;
+    for (const auto& g : comps) {
+        const bool ha = std::find(g.begin(), g.end(), a) != g.end();
+        const bool hb = std::find(g.begin(), g.end(), b) != g.end();
+        if (ha && hb) return true;
+    }
+    return false;
+}
+
 const PlaneZone* find_plane(const Board& board, int plane_id) {
     for (const auto& z : board.planes) {
         if (z.id == plane_id) return &z;
@@ -333,6 +344,22 @@ bool task_already_connected(const Board& board, const ConnectionTask& task) {
         return false;  // issue #16: target-less plane task (no eligible plane
                        // existed at build time); never trivially satisfied.
     return terminals_connected(board, task.net, task.a, task.b);
+}
+
+bool task_satisfied_with(const Board& board, const ConnectionTask& task,
+                         const std::vector<std::vector<TermId>>& comps) {
+    if (task.is_pair_corridor) {
+        if (!terminals_connected_in(comps, task.a, task.b)) return false;
+        if (task.pair_other_net < 0) return false;
+        // The pair's other net is a different net: no grouping is passed for it.
+        return terminals_connected(board, task.pair_other_net, task.pair_a_other,
+                                   task.pair_b_other);
+    }
+    if (task.has_plane_target) return plane_task_satisfied(board, task);
+    if (task.a == task.b && !task.has_copper_target &&
+        net_has_routable_planes(board, task.net))
+        return false;  // issue #16: never trivially satisfied
+    return terminals_connected_in(comps, task.a, task.b);
 }
 
 std::vector<CopperTarget> copper_contacts_for(const Board& board, NetId net, TermId source,
