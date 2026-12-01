@@ -151,3 +151,14 @@ copperline_test(test_memory_pass)
 copperline_test(test_formats)
 # Opt-in: skipped cheaply unless COPPERLINE_BOARD_SCALE=1 (see the file header).
 copperline_test(test_board_scale)
+
+# ---- Installation (Issue #31) ----
+# A release artifact must be usable without the source tree: the binary, the
+# CLI contract an agent codes against, and the README that documents the
+# honest per-format limits. `router --version` reports the project version.
+include(GNUInstallDirs)
+install(TARGETS router RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/docs/CLI_CONTRACT.md")
+  install(FILES docs/CLI_CONTRACT.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+endif()
