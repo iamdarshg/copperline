@@ -186,3 +186,43 @@ CT_TEST(seg_seg_dist_handles_interior_crossing_and_overlap) {
     Segment f{{mm_to_nm(0.0), mm_to_nm(2.0)}, {mm_to_nm(5.0), mm_to_nm(2.0)}};
     CT_CHECK(seg_seg_dist2(e, f) == (Coord)((__int128)mm_to_nm(2.0) * mm_to_nm(2.0)));
 }
+
+// Issue #56: a pad's extent is direction-dependent. A 0.200 x 0.800 mm pad is
+// 0.100 mm thick across its narrow axis and 0.400 mm along its long axis;
+// modelling it as a max(w,h)/2 = 0.400 mm disc everywhere claimst four times
+// the copper across the narrow axis, which is what made a pad report "no
+// escape" from a row with 0.8 mm of clear runway.
+CT_TEST(pad_extent_along_follows_the_pad_shape) {
+    Terminal t;
+    t.pad_w_nm = mm_to_nm(0.2);
+    t.pad_h_nm = mm_to_nm(0.8);
+    t.shape = PadShape::kRect;
+
+    // pad_extent_along returns NANOMETRES, matching pad_core.
+    // Along the narrow axis (x): half the width.
+    CT_CHECK_NEAR(pad_extent_along(t, 1.0, 0.0), (double)mm_to_nm(0.1), 1.0);
+    // Along the long axis (y): half the height.
+    CT_CHECK_NEAR(pad_extent_along(t, 0.0, 1.0), (double)mm_to_nm(0.4), 1.0);
+    // Negative directions are the same extent.
+    CT_CHECK_NEAR(pad_extent_along(t, -1.0, 0.0), (double)mm_to_nm(0.1), 1.0);
+    CT_CHECK_NEAR(pad_extent_along(t, 0.0, -1.0), (double)mm_to_nm(0.4), 1.0);
+
+    // A circle is isotropic: a 0.5 mm circle is 0.25 mm in every direction.
+    Terminal c;
+    c.pad_w_nm = mm_to_nm(0.5);
+    c.pad_h_nm = mm_to_nm(0.5);
+    c.shape = PadShape::kCircle;
+    CT_CHECK_NEAR(pad_extent_along(c, 1.0, 0.0), (double)mm_to_nm(0.25), 1.0);
+    CT_CHECK_NEAR(pad_extent_along(c, 0.0, 1.0), (double)mm_to_nm(0.25), 1.0);
+    CT_CHECK_NEAR(pad_extent_along(c, 0.7071067811865476, 0.7071067811865476),
+                  (double)mm_to_nm(0.25), 1.0);
+
+    // An oval 0.2 x 0.8 has a 0.1 mm radius core segment of half length 0.3:
+    // along y it reaches 0.3 + 0.1 = 0.4, across x it reaches 0 + 0.1 = 0.1.
+    Terminal o;
+    o.pad_w_nm = mm_to_nm(0.2);
+    o.pad_h_nm = mm_to_nm(0.8);
+    o.shape = PadShape::kOval;
+    CT_CHECK_NEAR(pad_extent_along(o, 1.0, 0.0), (double)mm_to_nm(0.1), 1.0);
+    CT_CHECK_NEAR(pad_extent_along(o, 0.0, 1.0), (double)mm_to_nm(0.4), 1.0);
+}

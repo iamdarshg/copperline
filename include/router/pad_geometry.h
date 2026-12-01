@@ -341,6 +341,52 @@ inline bool pad_plane_far_indexed(const Terminal& t, const std::vector<Point>& p
 // bounding box while the real copper does not. Pads on that board are circles
 // and ovals on a 0.5mm pitch, so the box corner overshoot is exactly the
 // phantom-copper effect the other shape branches were added to remove.
+// Issue #56: distance from the pad CENTRE to the pad's own copper boundary
+// along a unit direction. A pad's extent is not the same in every direction:
+// modelling a 0.200 x 0.800 mm pad as a max(w,h)/2 disc claims 0.400 mm of
+// copper in the 0.200 mm direction, which walls off the pad's own escape
+// direction and reports "no escape" from a row with 0.8 mm of clear runway.
+//
+// Exact for the same convex-core-plus-disc model `pad_core` uses: the boundary
+// along the ray is the core's support distance plus the core radius. Returns
+// NANOMETRES (like `pad_core`), so callers can add it to Coord geometry
+// directly.
+inline double pad_extent_along(const Terminal& t, double ux, double uy) {
+    const PadCore c = pad_core(t);
+    const double ax = std::fabs(ux);
+    const double ay = std::fabs(uy);
+    double core = 0.0;
+    switch (c.kind) {
+        case PadCore::Kind::kPoint:
+            core = 0.0;
+            break;
+        case PadCore::Kind::kRect:
+            // Support distance of an axis-aligned box along (ux, uy): the box
+            // boundary is crossed where max(|x|/hx, |y|/hy) == 1.
+            if (c.hx <= 0.0 && c.hy <= 0.0) {
+                core = 0.0;
+            } else if (ax <= 1e-12) {
+                core = c.hy;
+            } else if (ay <= 1e-12) {
+                core = c.hx;
+            } else {
+                core = std::min(c.hx / ax, c.hy / ay);
+            }
+            break;
+        case PadCore::Kind::kSegment: {
+            // Core is a segment of half length hx along the pad-frame axis
+            // (vertical => Y). Projection of the unit direction onto that axis.
+            const double along = c.vertical ? ay : ax;
+            core = c.hx * along;
+            break;
+        }
+        default:
+            core = 0.0;
+            break;
+    }
+    return core + c.r;
+}
+
 inline double pad_disc_dist(const Terminal& t, double cx, double cy, double disc_d) {
     using namespace padgeom_detail;
     const std::vector<std::pair<double, double>> core = pad_core_outline(t);

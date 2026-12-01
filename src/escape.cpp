@@ -368,17 +368,14 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
     // The shipped form is the physically motivated one: from the pad CENTRE a
     // ray must clear half the pad's own extent, one clearance gap, and the
     // trace half-width. It is not a fitted threshold.
-    const Coord exit_pad_half = std::max(t->pad_w_nm, t->pad_h_nm) / 2;
-    Coord len = half_w + fp.clearance_nm + exit_pad_half;
-    // Never so long that it reaches beyond the local pitch: a ray spanning more
-    // than one pad gap invites a foreign pad between the start and the end, and
-    // the exact predicates below would then reject the sector for a pad the
-    // trace never actually had to pass.
-    if (pitch > 0) {
-        const Coord cap = static_cast<Coord>(std::llround(static_cast<double>(pitch) * 1.25));
-        if (len > cap) len = cap;
-    }
-    if (len < half_w + mm_to_nm(0.01)) len = half_w + mm_to_nm(0.01);
+    // The pad's own extent depends on the direction (Issue #56), so the ray
+    // length is computed per sector below from `pad_extent_along` rather than
+    // from max(w,h)/2. A 0.200 x 0.800 mm pad is 0.100 mm thick across its
+    // narrow axis and 0.400 mm along its long axis; using the maximum in every
+    // direction claimed 0.400 mm of copper across the narrow axis, which walls
+    // off the pad's own escape and reports "no escape" where 0.8 mm of runway
+    // exists.
+    const Coord base_len = half_w + fp.clearance_nm;
     const bool indexed = foreign != nullptr && net_max_clear != nullptr;
     Coord net_clear = 0;
     if (indexed) {
@@ -391,6 +388,20 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
         double norm = std::sqrt(dx * dx + dy * dy);
         dx /= norm;
         dy /= norm;
+        // Direction-dependent pad extent (Issue #56): the ray must clear THIS
+        // direction's copper plus one clearance gap plus the trace half-width.
+        Coord len = base_len + static_cast<Coord>(
+            std::llround(pad_extent_along(*t, dx, dy)));
+        // Never so long that it reaches beyond the local pitch: a ray spanning
+        // more than one pad gap invites a foreign pad between the start and the
+        // end, and the exact predicates below would then reject the sector for
+        // a pad the trace never actually had to pass.
+        if (pitch > 0) {
+            const Coord cap =
+                static_cast<Coord>(std::llround(static_cast<double>(pitch) * 1.25));
+            if (len > cap) len = cap;
+        }
+        if (len < half_w + mm_to_nm(0.01)) len = half_w + mm_to_nm(0.01);
         Point dst{static_cast<Coord>(std::llround(t->pos.x + dx * static_cast<double>(len))),
                   static_cast<Coord>(std::llround(t->pos.y + dy * static_cast<double>(len)))};
         Segment seg{t->pos, dst};
