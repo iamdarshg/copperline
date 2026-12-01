@@ -177,10 +177,11 @@ Rect cell_rect(const LevelGrid& g, int ix, int iy) {
 
 }  // namespace
 
-const HierarchyCache::Snapshot& HierarchyCache::snapshot_for(const Board& board) const {
+std::shared_ptr<const HierarchyCache::Snapshot> HierarchyCache::snapshot_for(
+    const Board& board) const {
     std::string key = snapshot_key(board);
     std::lock_guard<std::mutex> lock(mutex_);
-    if (key == cached_key_) return cached_;
+    if (key == cached_key_ && cached_) return cached_;
     Snapshot s;
     s.key = key;
     s.bounds = board.bounds();
@@ -207,9 +208,14 @@ const HierarchyCache::Snapshot& HierarchyCache::snapshot_for(const Board& board)
         if (z.refill) continue;  // derived copper: re-poured around new copper
         s.obstacles.push_back({z.bounds(), z.layer, z.net});
     }
-    cached_ = std::move(s);
+    // Hand out a NEW shared_ptr every rebuild: the previous one may still be
+    // alive in another thread's build_guidance, and the point of the change is
+    // that its obstacle buffer survives until that reader is done.
+    std::shared_ptr<const Snapshot> fresh =
+        std::make_shared<const Snapshot>(std::move(s));
+    cached_ = fresh;
     cached_key_ = key;
-    return cached_;
+    return fresh;
 }
 
 GuidanceResult HierarchyCache::build_guidance(const Board& board,
@@ -219,7 +225,7 @@ GuidanceResult HierarchyCache::build_guidance(const Board& board,
                                               const HierarchyConfig& cfg) const {
     GuidanceResult out;
     if (cfg.level_pitch_nm.empty() || req.dsts.empty()) return out;
-    const Snapshot& snap = snapshot_for(board);
+    const std::shared_ptr<const Snapshot> snap = snapshot_for(board);
     const Coord half_w = req.width_nm / 2;
 
     // Per-task keep distances. Clearance is layer-independent, so one lookup
@@ -239,9 +245,9 @@ GuidanceResult HierarchyCache::build_guidance(const Board& board,
         max_clear = std::max(max_clear, clearance_to(other.id));
     }
     std::vector<ExpObs> obstacles;
-    obstacles.reserve(snap.obstacles.size());
+    obstacles.reserve(snap->obstacles.size());
     Coord max_dist = half_w;  // query fan-out bound for the bucket index
-    for (const auto& o : snap.obstacles) {
+    for (const auto& o : snap->obstacles) {
         if (o.net == req.net) continue;  // own copper is connectable
         Coord dist = (o.net < 0 ? max_clear : clearance_to(o.net)) + half_w;
         obstacles.push_back({o.raw, o.layer, dist});

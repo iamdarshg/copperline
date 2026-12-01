@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -131,10 +132,14 @@ class HierarchyCache {
         std::vector<RawObs> obstacles;
     };
     mutable std::mutex mutex_;
-    mutable Snapshot cached_;
+    // Readers take a shared_ptr so a concurrent rebuild cannot free the
+    // obstacle vector under them (was: reference into cached_, use-after-free
+    // at src/hierarchy.cpp:245 whenever two threads worked on different
+    // boards -- see bench/_crash_findings.md).
+    mutable std::shared_ptr<const Snapshot> cached_;
     mutable std::string cached_key_;
 
-    const Snapshot& snapshot_for(const Board& board) const;
+    std::shared_ptr<const Snapshot> snapshot_for(const Board& board) const;
 };
 
 }  // namespace copperline
