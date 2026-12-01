@@ -1425,7 +1425,43 @@ int cmd_route(const Flags& f) {
     }
     opt.time_stages = f.time_stages;
     RouterEngine engine(std::move(lb.board), std::move(resolver), opt);
-    RouteReport report = engine.run();
+    // Issue #58: an allocation failure mid-run must not destroy the work.
+    // A long run can throw std::bad_alloc (observed intermittently at 600 s
+    // timeouts on this host while short runs of the same board are fine). The
+    // engine object still owns every committed trace and via, so on that path
+    // we write the partial board to --output and report the failure truthfully
+    // rather than exiting 6 with no artifacts at all.
+    RouteReport report;
+    try {
+        report = engine.run();
+    } catch (const std::bad_alloc&) {
+        const Board& partial = engine.committed();
+        std::string saved;
+        if (!f.output.empty()) {
+            std::string werr;
+            const bool ok = write_file(f.output, board_to_kicad_pcb(partial), werr);
+            if (ok) saved = f.output;
+        }
+        JsonValue ej = JsonValue::object();
+        ej["schema"] = "copperline/error/1";
+        ej["code"] = "internal_failure";
+        ej["message"] = "std::bad_alloc during routing";
+        ej["partial_traces"] = static_cast<double>(partial.traces.size());
+        ej["partial_vias"] = static_cast<double>(partial.vias.size());
+        if (!saved.empty()) ej["output"] = saved;
+        if (!f.report.empty()) {
+            std::string werr;
+            write_file(f.report, serialize_json(ej, true), werr);
+        }
+        emit_json(f, ej);
+        if (!f.quiet) {
+            std::cerr << "router: routing ran out of memory; wrote "
+                      << partial.traces.size() << " traces and " << partial.vias.size()
+                      << " vias" << (saved.empty() ? " (no --output given)" : (" to " + saved))
+                      << "\n";
+        }
+        return kInternal;
+    }
 
     // Issue #2: independent CLI-side gate. No `router route` may exit 0
     // unless BoardVerifier.ok on the final committed copper, even if the
