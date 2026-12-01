@@ -219,10 +219,17 @@ CT_TEST(perf_graph_build_floor) {
     // Issue-#14 re-baseline: via-disc (circle-exact) bundle legality admits
     // diagonal-near-pad transitions the square approximation rejected.
     CT_CHECK((int)g.nodes().size() == 768);
-    CT_CHECK(g.stats().edge_count == 52652);
+    CT_CHECK(g.stats().edge_count == 52729);
     // Probe-audit identity gate: pre-cut baseline ident=0x060c2fdf3f4510f3,
-    // issue-#14 baseline ident=0xc0555f98fd1fc99d.
-    CT_CHECK(ident == 0xc0555f98fd1fc99dULL);
+    // issue-#14 baseline ident=0xc0555f98fd1fc99d,
+    // issue-#57 baseline ident=0x6d3968b8e8398d9c.
+    // Issue #57 changed node/edge counts deliberately: the base lattice now
+    // also emits a via-radius lattice (clearance + outer/2 instead of
+    // clearance + half_w), so a different set of 384 bases survives the cap
+    // and 77 more edges exist. That is a semantic change, not a probe-cut
+    // artifact -- see the comment above the corner emission in
+    // src/sparse_graph.cpp.
+    CT_CHECK(ident == 0x6d3968b8e8398d9cULL);
     CT_CHECK(s < 5.0);  // corridor clipping keeps dense fields tractable
 }
 

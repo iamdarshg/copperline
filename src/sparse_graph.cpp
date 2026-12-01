@@ -614,6 +614,27 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
     }
     const Coord margin = std::max(mm_to_nm(6.0), span / 2);
     corridor = corridor.expanded(margin);
+    // Issue #57: a via barrel needs `clearance + outer/2` of its own copper,
+    // but every base point below sits at `dist_min_nm = clearance + half_w`,
+    // i.e. on a TRACE-centreline lattice. Those two radii differ by
+    // (outer/2 - half_w), which is 0.25mm for the default 0.70mm style and a
+    // 0.20mm trace -- so on a dense pad array (0.40mm pitch) NO base point is
+    // ever via-legal and the via phase can emit no edge there at all. Measured
+    // on drone-arm main (bench\_viagap19): 0 of 56-64 candidate corners per
+    // task admitted an L0-involving bundle, which is why five tasks reported a
+    // frontier stuck exactly `kViaPenalty` away. Emitting a second lattice at
+    // the via radius turns that into 45-68 joinable points per task.
+    //
+    // `resolver.via_styles()` is read for the LARGEST outer diameter, matching
+    // how the via phase itself sizes its scan board below. Styles are resolved
+    // per layer span there, so this is a superset: a base emitted for a wider
+    // style is still a legal base for a narrower one, and any base that is not
+    // via-legal simply produces no via edge (node creation and edge legality
+    // are unchanged, so no illegal copper can appear).
+    Coord max_via_outer_basis = 0;
+    for (const auto& vs : resolver.via_styles()) {
+        if (vs.outer_nm > max_via_outer_basis) max_via_outer_basis = vs.outer_nm;
+    }
     std::vector<Point> bases;
     bases.reserve(2 + obstacles.size());
     bases.push_back(src);
@@ -640,6 +661,21 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         Rect exp = o.raw.expanded(o.dist_min_nm);
         Point corners[4] = {{exp.x1, exp.y1}, {exp.x2, exp.y1}, {exp.x2, exp.y2}, {exp.x1, exp.y2}};
         for (auto c : corners) bases.push_back(c);
+        // Issue #57: the trace-radius corners above cannot host a via when the
+        // barrel's own radius exceeds the trace half-width (see the preamble).
+        // Emit the same corners at the via keep-out radius so the via phase has
+        // somewhere to land. Ranked and de-duplicated by the same cap below.
+        if (max_via_outer_basis > 0) {
+            const Coord via_extra = max_via_outer_basis / 2;
+            if (via_extra > half_w) {
+                Rect vexp = o.raw.expanded(o.dist_min_nm - half_w + via_extra);
+                Point vc[4] = {{vexp.x1, vexp.y1},
+                               {vexp.x2, vexp.y1},
+                               {vexp.x2, vexp.y2},
+                               {vexp.x1, vexp.y2}};
+                for (auto c : vc) bases.push_back(c);
+            }
+        }
         // Issue #10: plane legality is polygon-exact but discovery used bbox
         // corners only. Emit expanded polygon vertices (radial offset by
         // dist_min) alongside the bbox fallback; the inner-contains clamp
