@@ -277,7 +277,25 @@ DependencyGraph build_dependency_graph(
         // Frontier-derived areas are huge by construction, so real evidence
         // outranks corridor guesses here as well.
         std::map<NetId, DependencyEdge> best;
-        for (const auto& h : hits) {
+        // Issue #60: weight by RANK, not by the raw area proxy.
+        //
+        // `hits` already arrives in priority order (frontier evidence first,
+        // then corridor overlaps by descending area), so position is the only
+        // quantity that carries information. Using `h.area` directly made
+        // every frontier-derived edge land on the same number -- the frontier
+        // area is deliberately seeded at 2^60 (see attribute_blockers_detailed)
+        // so that it outranks corridor guesses, and 2^60 + count*1e6 rounds to
+        // the same double for every count. Measured on drone-arm main: edges
+        // spanning unrelated nets all carried weight 1.1529215e+18, so
+        // `m.gain / (1.0 + m.cost)` in generate_ripup_moves could not rank
+        // blockers and rip-up never committed (ripups: 0 with 3 generations).
+        //
+        // A rank weight is scale-free across tasks and keeps the ordering the
+        // attribution already established. The last hit gets 1.0, not 0.0, so
+        // a real blocker is never indistinguishable from the 0.0 frontier tail.
+        const double n_hits = static_cast<double>(hits.size());
+        for (std::size_t hi = 0; hi < hits.size(); ++hi) {
+            const BlockerHit& h = hits[hi];
             if (h.kind != "trace" && h.kind != "pad" && h.kind != "via") {
                 if (h.kind == "keepout" || h.kind == "frontier" || h.kind == "bounds") {
                     DependencyEdge e;
@@ -291,7 +309,7 @@ DependencyGraph build_dependency_graph(
                 continue;
             }
             auto b = best.find(h.net);
-            double w = static_cast<double>(h.area);
+            const double w = n_hits - static_cast<double>(hi);
             if (b == best.end() || w > b->second.weight) {
                 DependencyEdge e;
                 e.failed_pos = static_cast<int>(fi);
