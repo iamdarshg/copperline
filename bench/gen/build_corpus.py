@@ -75,7 +75,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, "bench", "torture")
-ROUTER = os.path.join(ROOT, "build", "router.exe")
+ROUTER = os.path.join(ROOT, "build", "router.exe" if os.name == "nt" else "router")
 
 sys.path.insert(0, HERE)
 import torture_lib as T
