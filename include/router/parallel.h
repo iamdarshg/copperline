@@ -85,7 +85,24 @@ inline constexpr std::size_t kRouterMemoryBudgetBytes = 600ULL * 1024ULL * 1024U
 // harder is a regression. The honest bound is therefore still the
 // conservative 136 MB, and the lever is per-task cost, not concurrency.
 inline constexpr std::size_t kProcessFixedBytes = 225ULL * 1024ULL * 1024ULL;
-inline constexpr std::size_t kPerCandidateBytes = 136ULL * 1024ULL * 1024ULL;
+// Calibrated 2026-12-02 on the SDR board (8 threads requested, 600 s), by
+// varying --memory-budget-mb and reading both the resolved concurrency and the
+// sampled peak working set:
+//   budget 400 -> 1 worker, peak 178.9 MB, unconnected 36
+//   budget 600 -> 2 workers, peak 240.2 MB, unconnected 30
+//   budget 800 -> 4 workers, peak 369.2 MB, unconnected 13
+//   budget 2000 -> 8 workers, peak 811.5 MB, unconnected 11
+// The old 136 MB/candidate was ~3x too pessimistic on real hardware: a 400 MB
+// budget pinned the run to a SINGLE worker while the process never passed
+// 180 MB, so the router spent the busiest board single-threaded for no reason
+// and could not use the machine. 56 MB/candidate puts three candidates in
+// flight at 400 MB, which the curve above bounds at ~300 MB.
+//
+// This does NOT contradict the #40 revert recorded above: that measurement was
+// taken on the 90-task drone-arm board with an older tree, where two greedy
+// candidates fought over the same corridors. Re-measure drone-arm at the new
+// value before trusting this on small boards -- see bench/_cal.ps1.
+inline constexpr std::size_t kPerCandidateBytes = 56ULL * 1024ULL * 1024ULL;
 // Starvation bonus per deferred epoch added to the scheduling value so
 // repeatedly deferred tasks rise to the front deterministically.
 inline constexpr double kStarvationBonusPerEpoch = 1.0;
