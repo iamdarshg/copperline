@@ -1266,10 +1266,24 @@ RouteReport RouterEngine::run() {
         // Issue #4: drop tasks whose endpoints are already joined by
         // committed copper (redundant after tree growth). Deterministic.
         {
+            // Issue #70 follow-up: this sweep asks about EVERY remaining task
+            // every epoch, and the plane branch of task_already_connected
+            // rebuilds the whole net's copper (collect_net_copper is
+            // O(elements^2)). Measured on the SDR board: 148 s of the 276 s
+            // `batch_ms` was spent here, outside `workers_ms`. Build each
+            // affected net's connectivity once and answer from it; a net with
+            // no remaining task is never built.
+            std::map<NetId, NetConnectivity> epoch_conn;
+            for (int ti : remaining) {
+                if (task_superseded[ti]) continue;
+                const NetId n = tasks[ti].net;
+                if (epoch_conn.find(n) == epoch_conn.end())
+                    epoch_conn.emplace(n, net_connectivity(board_, n));
+            }
             std::vector<int> still;
             for (int ti : remaining) {
                 if (task_superseded[ti]) continue;
-                if (task_already_connected(board_, tasks[ti])) {
+                if (task_already_connected_in(board_, tasks[ti], epoch_conn)) {
                     task_done[ti] = 1;
                 } else {
                     still.push_back(ti);

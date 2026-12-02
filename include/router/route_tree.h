@@ -122,6 +122,13 @@ NetConnectivity net_connectivity(const Board& board, NetId net);
 // resolves plane-target tasks without touching the board again.
 bool task_satisfied_in(const Board& board, const ConnectionTask& task,
                        const NetConnectivity& nc);
+// Same answer as task_already_connected(board, task) but reusing a per-net
+// cache. Issue #70 follow-up: the epoch's "is this task already joined by
+// committed copper" sweep called task_already_connected for EVERY remaining
+// task, and its plane branch rebuilt that net's whole copper each time.
+bool task_already_connected_in(
+    const Board& board, const ConnectionTask& task,
+    const std::map<NetId, NetConnectivity>& cache);
 
 // Nearest legal contact points on the target component's committed copper
 // (trace endpoints/midpoints, via positions, member pads) to the source

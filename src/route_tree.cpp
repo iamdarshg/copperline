@@ -430,6 +430,27 @@ bool task_satisfied_with(const Board& board, const ConnectionTask& task,
     return terminals_connected_in(comps, task.a, task.b);
 }
 
+bool task_already_connected_in(
+    const Board& board, const ConnectionTask& task,
+    const std::map<NetId, NetConnectivity>& cache) {
+    if (task.is_pair_corridor) return task_already_connected(board, task);
+    if (!task.has_plane_target) {
+        if (task.a == task.b && !task.has_copper_target &&
+            net_has_routable_planes(board, task.net))
+            return false;  // issue #16: never trivially satisfied
+        auto it = cache.find(task.net);
+        if (it == cache.end()) return task_already_connected(board, task);
+        return terminals_connected_in(it->second.comps, task.a, task.b);
+    }
+    auto it = cache.find(task.net);
+    if (it == cache.end()) return task_already_connected(board, task);
+    const auto pit = it->second.terminal_root.find(task.a);
+    if (pit == it->second.terminal_root.end()) return false;
+    const auto zit = it->second.plane_root.find(task.plane_id);
+    if (zit == it->second.plane_root.end()) return false;
+    return pit->second == zit->second;
+}
+
 std::vector<CopperTarget> copper_contacts_for(const Board& board, NetId net, TermId source,
                                               const std::vector<TermId>& target_component,
                                               int max_n) {
