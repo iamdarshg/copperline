@@ -146,9 +146,10 @@ NetCopper collect_net_copper(const Board& board, NetId net) {
 
 }  // namespace
 
-std::vector<std::vector<TermId>> net_terminal_components(const Board& board, NetId net) {
+NetConnectivity net_connectivity(const Board& board, NetId net) {
+    NetConnectivity nc;
     const NetInfo* n = board.find_net(net);
-    if (!n || n->terminals.empty()) return {};
+    if (!n || n->terminals.empty()) return nc;
     std::vector<TermId> tids = n->terminals;
     std::sort(tids.begin(), tids.end());
     bool has_planes = false;
@@ -160,9 +161,11 @@ std::vector<std::vector<TermId>> net_terminal_components(const Board& board, Net
     }
     if (board.traces.empty() && board.vias.empty() && !has_planes) {
         // Fast path: no copper, every terminal isolated.
-        std::vector<std::vector<TermId>> out;
-        for (TermId t : tids) out.push_back({t});
-        return out;
+        for (TermId t : tids) {
+            nc.comps.push_back({t});
+            nc.terminal_root[t] = static_cast<int>(t);
+        }
+        return nc;
     }
     NetCopper copper = collect_net_copper(board, net);
     // Map terminal id -> element index.
@@ -175,17 +178,52 @@ std::vector<std::vector<TermId>> net_terminal_components(const Board& board, Net
         auto it = elem_of.find(t);
         int root = it != elem_of.end() ? copper.dsu.find(it->second) : t;
         groups[root].push_back(t);
+        // Issue #70: remember the raw root so a plane-target question can be
+        // answered from THIS build instead of rebuilding the net's copper.
+        if (it != elem_of.end()) nc.terminal_root[t] = root;
     }
-    std::vector<std::vector<TermId>> out;
+    // Issue #70: plane roots from the same union-find.
+    for (std::size_t i = 0; i < copper.elems.size(); ++i) {
+        const Elem& e = copper.elems[i];
+        if (e.kind != Elem::Kind::kPlane) continue;
+        nc.plane_root[e.plane_id] = copper.dsu.find(static_cast<int>(i));
+    }
     for (auto& [r, v] : groups) {
         std::sort(v.begin(), v.end());
-        out.push_back(v);
+        nc.comps.push_back(v);
     }
     // Stable order: by minimum terminal id.
-    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    std::sort(nc.comps.begin(), nc.comps.end(), [](const auto& a, const auto& b) {
         return a.front() < b.front();
     });
-    return out;
+    return nc;
+}
+
+std::vector<std::vector<TermId>> net_terminal_components(const Board& board, NetId net) {
+    return net_connectivity(board, net).comps;
+}
+
+bool task_satisfied_in(const Board& board, const ConnectionTask& task,
+                       const NetConnectivity& nc) {
+    if (task.is_pair_corridor) {
+        if (!terminals_connected_in(nc.comps, task.a, task.b)) return false;
+        if (task.pair_other_net < 0) return false;
+        return terminals_connected(board, task.pair_other_net, task.pair_a_other,
+                                   task.pair_b_other);
+    }
+    if (task.has_plane_target) {
+        // Exact twin of plane_task_satisfied, but reading the roots that were
+        // already computed for this net instead of rebuilding its copper.
+        const auto pit = nc.terminal_root.find(task.a);
+        if (pit == nc.terminal_root.end()) return false;
+        const auto zit = nc.plane_root.find(task.plane_id);
+        if (zit == nc.plane_root.end()) return false;
+        return pit->second == zit->second;
+    }
+    if (task.a == task.b && !task.has_copper_target &&
+        net_has_routable_planes(board, task.net))
+        return false;  // issue #16: never trivially satisfied
+    return terminals_connected_in(nc.comps, task.a, task.b);
 }
 
 bool terminals_connected(const Board& board, NetId net, TermId a, TermId b) {

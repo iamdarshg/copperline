@@ -13,6 +13,7 @@
 
 #include <string>
 #include <utility>
+#include <map>
 #include <vector>
 
 #include "router/board.h"
@@ -103,6 +104,24 @@ bool terminals_connected_in(const std::vector<std::vector<TermId>>& comps, TermI
 // answered from `comps` alone.
 bool task_satisfied_with(const Board& board, const ConnectionTask& task,
                          const std::vector<std::vector<TermId>>& comps);
+
+// Issue #70: `task_satisfied_with` still had a hole -- its plane-target branch
+// called `plane_task_satisfied`, which rebuilds ALL of the net's copper on every
+// invocation. Measured on the SDR board: with the memo and the grouped terminal
+// test already in place, `arb_regen_ms` was still 158 s of a 600 s run and the
+// per-task scan alone was 146 s of that. One build per NET answers both the
+// terminal grouping and the plane roots, because both are roots of the same
+// union-find over that net's copper.
+struct NetConnectivity {
+    std::vector<std::vector<TermId>> comps;  // terminal groups, as before
+    std::map<TermId, int> terminal_root;     // terminal -> component root
+    std::map<int, int> plane_root;           // plane (zone) id -> component root
+};
+NetConnectivity net_connectivity(const Board& board, NetId net);
+// Same answer as task_satisfied_with(board, task, nc.comps), and additionally
+// resolves plane-target tasks without touching the board again.
+bool task_satisfied_in(const Board& board, const ConnectionTask& task,
+                       const NetConnectivity& nc);
 
 // Nearest legal contact points on the target component's committed copper
 // (trace endpoints/midpoints, via positions, member pads) to the source

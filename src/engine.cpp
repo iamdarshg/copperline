@@ -983,20 +983,38 @@ RouteReport RouterEngine::run() {
         }
         return h;
     };
+    // Issue #67 follow-up: arb_regen_ms on the SDR board stays 210 s of a 600 s
+    // budget even with the fingerprint memo in place, so the memo is not the
+    // owner. Split the remainder by phase instead of guessing at it.
+    const bool regen_timing = std::getenv("COPPERLINE_REGEN_TIMING") != nullptr;
+    std::uint64_t rg_calls = 0, rg_memo_hits = 0, rg_fp_ns = 0, rg_tree_ns = 0,
+                  rg_comps_ns = 0, rg_task_ns = 0, rg_diff_ns = 0;
+    auto now_ns = []() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
     auto regenerate_net = [&](NetId net) -> bool {
         if (!is_multi_net(net)) return false;
+        ++rg_calls;
+        const auto t_fp = now_ns();
         // Issue #67: the expensive call comes FIRST nothing -- check the memo
         // before paying for build_route_tree.
         const std::uint64_t copper_now = copper_fingerprint(net);
+        rg_fp_ns += static_cast<std::uint64_t>(now_ns() - t_fp);
         {
             auto memo_it = regen_memo.find(net);
-            if (memo_it != regen_memo.end() && memo_it->second.copper == copper_now)
+            if (memo_it != regen_memo.end() && memo_it->second.copper == copper_now) {
+                ++rg_memo_hits;
                 return false;  // copper untouched: same tree, same answers
+            }
         }
         std::vector<int> old_rem;
         for (int ti : remaining)
             if (tasks[ti].net == net) old_rem.push_back(ti);
+        const auto t_tree = now_ns();
         RouteTree fresh = build_route_tree(board_, net);
+        rg_tree_ns += static_cast<std::uint64_t>(now_ns() - t_tree);
         auto key_of = [](const ConnectionTask& t) {
             std::string key = std::to_string(t.a) + ":" + std::to_string(t.b) + ":";
             key += t.has_copper_target
@@ -1020,16 +1038,19 @@ RouteReport RouterEngine::run() {
         // affected net per epoch while the loops below test EVERY fresh task.
         // Measured on the SDR board: arb_regen_ms 209230 of a 210256 ms
         // arbiter; on the devboard 159837 of 162597.
-        const std::vector<std::vector<TermId>> comps =
-            net_terminal_components(board_, net);
+        const auto t_comps = now_ns();
+        const NetConnectivity nc = net_connectivity(board_, net);
+        rg_comps_ns += static_cast<std::uint64_t>(now_ns() - t_comps);
         std::vector<std::string> old_keys;
         for (int ti : old_rem) old_keys.push_back(key_of(tasks[ti]));
         std::sort(old_keys.begin(), old_keys.end());
         std::vector<std::string> fresh_keys;
+        const auto t_task = now_ns();
         for (auto& t : fresh.tasks) {
-            if (task_satisfied_with(board_, t, comps)) continue;
+            if (task_satisfied_in(board_, t, nc)) continue;
             fresh_keys.push_back(key_of(t));
         }
+        rg_task_ns += static_cast<std::uint64_t>(now_ns() - t_task);
         std::sort(fresh_keys.begin(), fresh_keys.end());
         // Remember the copper either way: the tree for THIS copper has now
         // been built, so a later entry with the same copper needs no rebuild.
@@ -1049,7 +1070,7 @@ RouteReport RouterEngine::run() {
             remaining = std::move(kept);
         }
         for (auto& t : fresh.tasks) {
-            if (task_satisfied_with(board_, t, comps)) continue;
+            if (task_satisfied_in(board_, t, nc)) continue;
             ConnectionTask nt = t;
             int pos = static_cast<int>(tasks.size());
             nt.index = static_cast<int>(fresh.tasks.size() > 0 ? pos : pos);
@@ -1059,8 +1080,10 @@ RouteReport RouterEngine::run() {
             fail_count.push_back(0);
             second_wind.push_back(0);
             last_epoch.push_back(-1);
+            const auto t_diff = now_ns();
             DifficultyVector dv = compute_difficulty(board_, resolver_, tasks.back(), ctx,
                                                      density.terminal_density, depth_of, 0);
+            rg_diff_ns += static_cast<std::uint64_t>(now_ns() - t_diff);
             tasks.back().difficulty = dv.total;
             tasks.back().span_mm = dv.span_mm;
             // S1: corridor push per commit rebuilds only affected nets (this
@@ -1721,10 +1744,10 @@ RouteReport RouterEngine::run() {
         // instead of once per task. `task_already_connected` rebuilds the whole
         // net (collect_net_copper is O(elements^2)) and this loop asks it about
         // every still-open task of every affected net.
-        std::map<NetId, std::vector<std::vector<TermId>>> epoch_comps;
+        std::map<NetId, NetConnectivity> epoch_comps;
         std::set<NetId> accepted_nets;
         for (std::size_t k : arb.accepted) accepted_nets.insert(tasks[batch_idx[k]].net);
-        for (NetId n : accepted_nets) epoch_comps[n] = net_terminal_components(board_, n);
+        for (NetId n : accepted_nets) epoch_comps[n] = net_connectivity(board_, n);
         std::vector<int> next_remaining;
         for (int ti : remaining) {
             bool accepted = false;
@@ -1746,7 +1769,7 @@ RouteReport RouterEngine::run() {
                 } else {
                     auto it = epoch_comps.find(tasks[ti].net);
                     satisfied = it != epoch_comps.end()
-                                    ? task_satisfied_with(board_, tasks[ti], it->second)
+                                    ? task_satisfied_in(board_, tasks[ti], it->second)
                                     : task_already_connected(board_, tasks[ti]);
                 }
             }
@@ -1770,6 +1793,15 @@ RouteReport RouterEngine::run() {
             for (NetId net : affected) grown = regenerate_net(net) || grown;
             if (grown) report.stats.tasks_total = active_tasks_total();
             ms_arb_regen += stage_ms(t_arb_regen, stage_now());
+        }
+        if (regen_timing && (epoch % 1) == 0) {
+            std::fprintf(stderr,
+                         "[regen] epoch %d calls %llu memo_hits %llu fp %.1f tree %.1f "
+                         "comps %.1f tasks %.1f diff %.1f (ms)\n",
+                         epoch, (unsigned long long)rg_calls,
+                         (unsigned long long)rg_memo_hits, rg_fp_ns / 1e6,
+                         rg_tree_ns / 1e6, rg_comps_ns / 1e6, rg_task_ns / 1e6,
+                         rg_diff_ns / 1e6);
         }
 
         auto epoch_t1 = std::chrono::steady_clock::now();
