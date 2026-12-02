@@ -66,6 +66,10 @@ if(PYTHON3_EXECUTABLE)
   add_test(NAME test_router_executable
            COMMAND "${PYTHON3_EXECUTABLE}"
                    "${CMAKE_SOURCE_DIR}/tests/test_router_executable.py")
+  add_test(NAME test_route_launcher
+           COMMAND "${PYTHON3_EXECUTABLE}"
+                   "${CMAKE_SOURCE_DIR}/tests/test_route_launcher.py"
+                   "$<TARGET_FILE:router>")
   add_test(NAME test_em
            COMMAND "${PYTHON3_EXECUTABLE}"
                    "${CMAKE_SOURCE_DIR}/tests/test_em.py")
