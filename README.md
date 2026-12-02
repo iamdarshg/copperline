@@ -15,6 +15,19 @@ given `(board, rules, seed)`.
 > `router capabilities` reports exactly what is done (`unsupported` is
 > now empty; per-format honest limits live below and in `formats.notes`).
 
+## Portable corpus smoke check
+
+From the repository root, after building the router, run a small checked-in
+corpus without relying on a local checkout path or running the full campaign:
+
+```bash
+python3 tools/corpus_harness.py --boards bench/portable-smoke.txt --out build/portable-smoke --timeout 5 --threads 1 --budget-mb 256
+```
+
+Check the summary for three `COMPLETE` and legal rows. The JSON report is
+`build/portable-smoke/corpus.json`. These are synthetic fixtures; passing them
+does not validate a real board or replace the full corpus gates.
+
 ## Quick start (agents: copy/paste)
 
 ```bash

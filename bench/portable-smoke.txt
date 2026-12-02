@@ -1,0 +1,3 @@
+fixtures/narrow_channel.json
+fixtures/obstacle_detour.json
+fixtures/open_2layer.json
