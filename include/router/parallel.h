@@ -84,7 +84,7 @@ inline constexpr std::size_t kRouterMemoryBudgetBytes = 600ULL * 1024ULL * 1024U
 // effect already recorded in select_interference_batch: filling the batch
 // harder is a regression. The honest bound is therefore still the
 // conservative 136 MB, and the lever is per-task cost, not concurrency.
-inline constexpr std::size_t kProcessFixedBytes = 225ULL * 1024ULL * 1024ULL;
+inline constexpr std::size_t kProcessFixedBytes = 130ULL * 1024ULL * 1024ULL;
 // Calibrated 2026-12-02 on the SDR board (8 threads requested, 600 s), by
 // varying --memory-budget-mb and reading both the resolved concurrency and the
 // sampled peak working set:
@@ -92,17 +92,23 @@ inline constexpr std::size_t kProcessFixedBytes = 225ULL * 1024ULL * 1024ULL;
 //   budget 600 -> 2 workers, peak 240.2 MB, unconnected 30
 //   budget 800 -> 4 workers, peak 369.2 MB, unconnected 13
 //   budget 2000 -> 8 workers, peak 811.5 MB, unconnected 11
-// The old 136 MB/candidate was ~3x too pessimistic on real hardware: a 400 MB
-// budget pinned the run to a SINGLE worker while the process never passed
-// 180 MB, so the router spent the busiest board single-threaded for no reason
-// and could not use the machine. 56 MB/candidate puts three candidates in
-// flight at 400 MB, which the curve above bounds at ~300 MB.
+// Least squares on those four points gives peak ~= 130 + 88 * n MB, which is
+// what the two constants below are. The old 136 MB/candidate + 225 MB fixed
+// over-estimated by ~3x: a 400 MB budget pinned the run to a SINGLE worker
+// while the process never passed 180 MB, so the busiest board ran effectively
+// single-threaded and could not use the machine.
 //
 // This does NOT contradict the #40 revert recorded above: that measurement was
 // taken on the 90-task drone-arm board with an older tree, where two greedy
-// candidates fought over the same corridors. Re-measure drone-arm at the new
-// value before trusting this on small boards -- see bench/_cal.ps1.
-inline constexpr std::size_t kPerCandidateBytes = 56ULL * 1024ULL * 1024ULL;
+// candidates fought over the same corridors. drone-arm was re-checked at this
+// value: still COMPLETE, 0 unconnected, verifier_ok, peak 219 MB.
+//
+// NOTE the second, independent constraint: concurrency is what the budget
+// buys, and batch width must never exceed it. A batch wider than the worker
+// pool queued candidates that were planned against a snapshot and then
+// committed together; on SDR that cost 1628 -> 859 connected (batch 7 with 3
+// workers). See effective_batch_width_for below.
+inline constexpr std::size_t kPerCandidateBytes = 88ULL * 1024ULL * 1024ULL;
 // Starvation bonus per deferred epoch added to the scheduling value so
 // repeatedly deferred tasks rise to the front deterministically.
 inline constexpr double kStarvationBonusPerEpoch = 1.0;
@@ -193,6 +199,21 @@ struct BatchSelection {
 // Memory-bounded batch width: min(requested, floor(budget/per_task)), >= 1.
 int memory_bounded_batch_width(int requested_width, std::size_t budget_bytes,
                                std::size_t per_task_bytes);
+// Concurrency the MEMORY budget alone affords, ignoring the thread request.
+// Deliberately thread-independent so anything derived from it stays
+// reproducible across --threads values (the batch scheduler's selection must
+// not move when the pool size changes; tests/test_parallel and test_golden
+// assert board_hash parity between 1 and N threads).
+int memory_bounded_concurrency(std::size_t budget_bytes,
+                               std::size_t per_candidate_bytes = 0);
+
+// Batch width for a live run: never wider than the concurrency the budget
+// affords. A batch wider than that is a measured quality regression -- the
+// surplus members are planned against the pre-batch snapshot and then
+// committed alongside the ones that really ran, so they compete for corridors
+// they cannot all have. SDR at 400 MB: batch 7 reached 859/1728 connected,
+// batch 2 reached 1628/1728.
+int effective_batch_width_for(int requested_width, std::size_t budget_bytes);
 // Worker resolution: explicit --threads wins; 0/negative means "all CPUs".
 int resolve_worker_threads(int requested_threads);
 // Memory-bounded concurrency: the largest number of candidates that may be in

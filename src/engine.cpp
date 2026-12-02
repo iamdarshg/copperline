@@ -1421,7 +1421,15 @@ RouteReport RouterEngine::run() {
         epoch_hier.tube_half_nm = active_budget.hier_tube_half_nm;
         epoch_hier.max_grid_cells = active_budget.hier_max_grid_cells;
         BatchSchedOptions bsched;
-        bsched.batch_width = active_budget.batch_width;
+        // Never select more candidates than the memory budget can run at once:
+        // the surplus is planned against the pre-batch snapshot and committed
+        // with the rest, which was measured to cost quality outright (SDR,
+        // 400 MB: batch 7 -> 859 connected versus batch 2 -> 1628). Derived
+        // from the budget, NOT from the thread request, so the selection stays
+        // identical across --threads (see memory_bounded_concurrency).
+        bsched.batch_width = effective_batch_width_for(
+            static_cast<int>(active_budget.batch_width),
+            options_.memory_budget_bytes);
         bsched.interference_threshold = options_.batch_interference_threshold;
         bsched.relax_factor = options_.batch_relax_factor;
         bsched.max_relax_steps = options_.batch_max_relax_steps;

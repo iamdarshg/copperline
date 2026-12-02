@@ -365,6 +365,22 @@ int memory_bounded_batch_width(int requested_width, std::size_t budget_bytes,
     return static_cast<int>(std::min<std::size_t>(requested_width, bound));
 }
 
+int memory_bounded_concurrency(std::size_t budget_bytes,
+                               std::size_t per_candidate_bytes) {
+    if (budget_bytes == 0) return std::numeric_limits<int>::max();
+    if (per_candidate_bytes == 0) per_candidate_bytes = kPerCandidateBytes;
+    if (budget_bytes <= kProcessFixedBytes) return 1;
+    const std::size_t bound =
+        (budget_bytes - kProcessFixedBytes) / per_candidate_bytes;
+    return bound < 1 ? 1 : static_cast<int>(bound);
+}
+
+int effective_batch_width_for(int requested_width, std::size_t budget_bytes) {
+    if (requested_width < 1) return 1;
+    const int conc = memory_bounded_concurrency(budget_bytes);
+    return requested_width < conc ? requested_width : conc;
+}
+
 int resolve_worker_threads(int requested_threads) {
     if (requested_threads > 0) return requested_threads;
     unsigned hw = std::thread::hardware_concurrency();
