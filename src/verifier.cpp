@@ -1,7 +1,10 @@
 #include "router/verifier.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 #include <set>
@@ -459,10 +462,39 @@ double elem_gap_mm(const Element& a, const Element& b) {
     auto poly_gap_mm = [](const std::vector<Point>* pa, const std::vector<Point>* pb,
                           const Element& oa, const Element& ob) -> double {
         if (!pa || !pb) return 0.0;
-        __int128 d2 = plane_poly_dist2(*pa, *pb);
-        (void)oa;
-        (void)ob;
-        return std::sqrt(static_cast<double>(d2)) / 1e6;
+        // Issue #69: `plane_poly_dist2` is O(n*m) -- it tests every vertex of one
+        // polygon against every edge of the other -- and the board-covering pours
+        // here have ~17k vertices, so 17 island pairs cost 21.7 s of a 22 s
+        // verify. Walking the FEWER-vertex polygon's edges against the other's
+        // PlaneIndex is the same exact quantity (0 on touch or containment,
+        // otherwise the minimum edge-to-edge distance) computed against the
+        // nearby edges only.
+        const Element& probe = pa->size() <= pb->size() ? oa : ob;
+        const std::vector<Point>& target_poly = pa->size() <= pb->size() ? *pb : *pa;
+        const Element& target = pa->size() <= pb->size() ? ob : oa;
+        const std::vector<Point>& probe_poly = pa->size() <= pb->size() ? *pa : *pb;
+        if (probe_poly.size() < 2 || target_poly.size() < 3) return 0.0;
+        // Containment in the direction the edge walk cannot see: when the
+        // TARGET polygon sits wholly inside the probe, no probe edge comes near
+        // an edge of the target, yet the copper distance is 0. The original
+        // O(n*m) form caught this by testing target vertices against the probe
+        // polygon; keep exactly that test (one vertex suffices -- if the target
+        // is inside, all of its vertices are, and any partial overlap puts an
+        // edge crossing in the walk below).
+        if (plane_poly_contains(probe_poly, target_poly[0])) return 0.0;
+        __int128 best2 = -1;
+        const std::size_t n = probe_poly.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const Segment e{probe_poly[i], probe_poly[(i + 1) % n]};
+            const __int128 d2 =
+                target.idx ? plane_index_seg_dist2(*target.idx, target_poly, e)
+                           : plane_seg_poly_dist2(e, target_poly);
+            if (best2 < 0 || d2 < best2) best2 = d2;
+            if (best2 == 0) break;
+        }
+        if (best2 < 0) return 0.0;
+        (void)probe;
+        return std::sqrt(static_cast<double>(best2)) / 1e6;
     };
     const bool a_plane = a.kind == Element::Kind::kPlane;
     const bool b_plane = b.kind == Element::Kind::kPlane;
@@ -1307,12 +1339,51 @@ bool BoardVerifier::has_local_violation(const Board& board,
     return false;
 }
 
+namespace {
+// Env-gated phase timing for verify(). COPPERLINE_VERIFY_TIMING=1 turns it on;
+// otherwise this is one getenv at startup and nothing else. `verify` is called
+// twice per route run (fresh + recheck) and on the SDR board a single call costs
+// over 100 s, so knowing WHICH phase owns that time is not optional.
+struct VerifyPhaseClock {
+    using clk = std::chrono::steady_clock;
+    static bool enabled() {
+        static const bool on = std::getenv("COPPERLINE_VERIFY_TIMING") != nullptr;
+        return on;
+    }
+    clk::time_point last = clk::now();
+    void phase(const char* name) const {
+        if (!enabled()) return;
+        const auto now = clk::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+        std::fprintf(stderr, "[verify] %-30s %9.1f ms\n", name, ms);
+        const_cast<VerifyPhaseClock*>(this)->last = now;
+    }
+};
+}  // namespace
+
+namespace {
+std::uint64_t g_island_ns = 0;
+std::uint64_t g_ann_ns = 0;
+std::uint64_t g_pair_ns = 0;
+std::uint64_t g_pp_ns = 0;
+std::uint64_t g_pair_calls = 0;
+std::uint64_t g_pp_calls = 0;
+}  // namespace
+
 VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resolver,
                                    const ElectricalContext& ctx) const {
     VerifyResult out;
+    VerifyPhaseClock clock_;
+    g_island_ns = 0;
+    g_ann_ns = 0;
+    g_pair_ns = 0;
+    g_pp_ns = 0;
+    g_pair_calls = 0;
+    g_pp_calls = 0;
 
     // ---- Collect elements ----
     std::vector<Element> elems = collect_elements(board);
+    clock_.phase("collect_elements");
 
     // ---- Connectivity per net ----
     DSU dsu(static_cast<int>(elems.size()));
@@ -1332,6 +1403,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             if (elem_touch(elems[i], elems[j])) dsu.unite(static_cast<int>(i), j);
         }
     }
+    clock_.phase("connectivity_union");
     // Issue #16: declared island stitching. Same-(net, island) pours are one
     // electrical network even with no geometric proximity (stitched through
     // other layers), so they unite directly instead of via spatial overlap.
@@ -1356,6 +1428,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
         if (pad_elems.empty()) continue;
 
         // ---- Issue #54: island decomposition ----
+        const auto t_island0 = std::chrono::steady_clock::now();
         // Group every element of this net by its DSU root. The unconnected
         // attribution below names ARBITRARY representatives, which on real
         // boards can both sit in the same island; this block records the
@@ -1447,29 +1520,86 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                 };
                 CrossIslandGap best;
                 CrossIslandGap best_pads;
+                // Integer-nm incumbents for the prune: exact, no rounding.
+                Coord best_nm = 0;
+                Coord best_pads_nm = 0;
+                // Issue #69: this loop is the entire cost of verify() on a real
+                // board -- 104 s of a 105 s call on the SDR board, where every
+                // net with >1 island walks its island pairs element-by-element.
+                // Two facts make it cheap without changing a single answer:
+                //
+                //  * `a_has_pad`/`b_has_pad` are properties of the ISLANDS, not
+                //    of the element pair, and were recomputed for every pair.
+                //  * `rect_gap2` is a proven lower bound on the copper gap of a
+                //    non-plane element, so a pair whose box gap already exceeds
+                //    the best found can never improve either result. Plane
+                //    elements are exempt: their copper is the polygon, which can
+                //    sit much closer than the bbox suggests.
+                std::vector<char> group_has_pad(consider, 0);
+                for (std::size_t ga = 0; ga < consider; ++ga) {
+                    for (int q : groups[ga])
+                        if (elems[q].kind == Element::Kind::kPad) {
+                            group_has_pad[ga] = 1;
+                            break;
+                        }
+                }
+                // elem_bounds is pure and already folds each element's copper
+                // half-width in, so its gap is a LOWER bound on the copper gap:
+                // expanding a box by `d` shrinks its gap by 2d, hence
+                // floor(sqrt(rect_gap2)) <= true copper gap. That holds for a
+                // pour too -- a polygon lies inside its bbox, so boxes that are
+                // `g` apart cannot hold copper closer than `g`. (When the boxes
+                // intersect the bound degrades to 0, i.e. no prune, but it is
+                // never wrong.)
+                std::vector<Rect> elem_box(elems.size());
+                for (std::size_t i = 0; i < elems.size(); ++i)
+                    elem_box[i] = elem_bounds(elems[i]);
+                auto box_gap_nm = [&](int ea, int eb) -> Coord {
+                    return static_cast<Coord>(std::sqrt(static_cast<long double>(
+                        rect_gap2(elem_box[ea], elem_box[eb]))));
+                };
+                const auto t_pair0 = std::chrono::steady_clock::now();
                 for (std::size_t ga = 0; ga < consider; ++ga) {
                     for (std::size_t gb = ga + 1; gb < consider; ++gb) {
+                        const bool a_has_pad = group_has_pad[ga] != 0;
+                        const bool b_has_pad = group_has_pad[gb] != 0;
+                        const bool want_pads = a_has_pad && b_has_pad;
                         for (int ea : groups[ga]) {
                             for (int eb : groups[gb]) {
+                                // Prune on the proven lower bound before paying
+                                // for exact geometry. The incumbent is the
+                                // running minimum over every island pair already
+                                // considered, so a pair that cannot beat either
+                                // incumbent cannot change the answer. Both
+                                // incumbents are carried as integer nm so the
+                                // comparison never rounds.
+                                const Coord lb = box_gap_nm(ea, eb);
+                                if (lb >= 0) {
+                                    const bool beats_best =
+                                        !best.valid || lb < best_nm;
+                                    const bool beats_pads =
+                                        !want_pads || !best_pads.valid ||
+                                        lb < best_pads_nm;
+                                    if (!beats_best && !beats_pads) continue;
+                                }
                                 const Element& A = elems[ea];
                                 const Element& B = elems[eb];
                                 if (!elem_layer_overlap(A, B)) continue;
+                                if (VerifyPhaseClock::enabled()) {
+                                    ++g_pair_calls;
+                                    if (A.kind == Element::Kind::kPlane &&
+                                        B.kind == Element::Kind::kPlane) ++g_pp_calls;
+                                }
                                 // Edge distance: subtract half-widths, then
                                 // clamp so overlapping copper reads 0.
+                                const auto t_gap0 = std::chrono::steady_clock::now();
                                 double gap = elem_gap_mm(A, B);
+                                if (VerifyPhaseClock::enabled() &&
+                                    A.kind == Element::Kind::kPlane &&
+                                    B.kind == Element::Kind::kPlane)
+                                    g_pp_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - t_gap0).count();
                                 if (gap < 0.0) gap = 0.0;
-                                const bool a_has_pad = [&] {
-                                    for (int q : groups[ga])
-                                        if (elems[q].kind == Element::Kind::kPad)
-                                            return true;
-                                    return false;
-                                }();
-                                const bool b_has_pad = [&] {
-                                    for (int q : groups[gb])
-                                        if (elems[q].kind == Element::Kind::kPad)
-                                            return true;
-                                    return false;
-                                }();
                                 auto fill = [&](CrossIslandGap& g) {
                                     g.valid = true;
                                     g.island_a = static_cast<int>(ga);
@@ -1484,14 +1614,21 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                                     g.x_mm = (ax + bx) / 2.0;
                                     g.y_mm = (ay + by) / 2.0;
                                 };
-                                if (!best.valid || gap < best.gap_mm) fill(best);
-                                if (a_has_pad && b_has_pad &&
-                                    (!best_pads.valid || gap < best_pads.gap_mm))
+                                if (!best.valid || gap < best.gap_mm) {
+                                    fill(best);
+                                    best_nm = static_cast<Coord>(gap * 1e6);
+                                }
+                                if (want_pads &&
+                                    (!best_pads.valid || gap < best_pads.gap_mm)) {
                                     fill(best_pads);
+                                    best_pads_nm = static_cast<Coord>(gap * 1e6);
+                                }
                             }
                         }
                     }
                 }
+                g_pair_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t_pair0).count();
                 // Issue #54: name the foreign object sitting in the straight
                 // line between the two islands. Without it a rejected repair
                 // and a mis-modelled repair look identical, which is exactly
@@ -1562,13 +1699,19 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                         }
                     }
                 };
+                const auto t_ann0 = std::chrono::steady_clock::now();
                 annotate_blocker(best);
                 annotate_blocker(best_pads);
+                g_ann_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t_ann0).count();
                 ni.closest = best;
                 ni.closest_with_pads = best_pads;
                 out.island_nets.push_back(std::move(ni));
             }
         }
+        if (VerifyPhaseClock::enabled())
+            g_island_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t_island0).count();
 
         int root = dsu.find(pad_elems[0]);
         for (std::size_t k = 1; k < pad_elems.size(); ++k) {
@@ -1597,6 +1740,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
     }
 
     // ---- Width + via rules ----
+    clock_.phase("net_analysis");
     // Issue #62: an EXPLICIT `min_track_width: 0` in the project means the
     // design imposes no width floor (the dev board is exactly this: 0.0 in
     // design_settings, 0.100/0.127 mm traces, and 0 width violations from
@@ -1864,6 +2008,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
     }
 
     // ---- Clearance between foreign copper ----
+    clock_.phase("width_impedance");
     // S5: net-pair needs are resolved once (the resolver is pure for a fixed
     // board/ctx) and reused for every element pair; the max over the same
     // matrix bounds index queries exactly as before.
@@ -1952,6 +2097,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
     }
 
     // ---- Keepout intrusions ----
+    clock_.phase("clearance");
     // Each region enforces only what its kind forbids: wire kinds block
     // traces, via kinds block via barrels, generic blocks everything, and
     // a placement keepout only flags pads. Bend/elongation keepouts map to
@@ -2013,6 +2159,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
         }
     }
 
+    clock_.phase("keepout");
     // ---- Issue #13: pair-aware verification from committed copper ----
     // Pair declarations sorted by id for determinism. Uses traces/vias/pads
     // only, never router metadata. Each failing aspect is a hard violation
@@ -2038,6 +2185,16 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
 
     out.legal = out.violations.empty();
     out.ok = out.connected && out.legal;
+    clock_.phase("diffpairs");
+    if (VerifyPhaseClock::enabled())
+        std::fprintf(stderr,
+                     "[verify]   island_block %9.1f ms (annotate %.1f, pairs %.1f)\n",
+                     g_island_ns / 1e6, g_ann_ns / 1e6, g_pair_ns / 1e6);
+    if (VerifyPhaseClock::enabled())
+        std::fprintf(stderr,
+                     "[verify]   gap calls %llu (plane-plane %llu) plane-plane %.1f ms\n",
+                     (unsigned long long)g_pair_calls, (unsigned long long)g_pp_calls,
+                     g_pp_ns / 1e6);
     return out;
 }
 
