@@ -735,10 +735,11 @@ CT_TEST(interference_aware_separates_competing) {
     BatchSchedOptions opt;
     opt.batch_width = 8;
     opt.interference_threshold = 1.0;
-    // This test is about interference separation, not the memory model, so
-    // take memory out of it: with a real budget the width is also clamped by
-    // floor(budget / per_candidate) and the assertion below would be measuring
-    // that instead.
+    // This test is about interference separation, not the memory model. Since
+    // Issue #71 a real budget no longer clamps the width at all (batch width is
+    // a selection list, not an allocation), but keeping the budget at 0 pins
+    // the intent explicitly so the assertions cannot silently start measuring
+    // the memory model if it changes again.
     opt.memory_budget_bytes = 0;
     BatchSelection sel = select_interference_batch({0, 1, 2}, tasks, corr, opt);
     CT_CHECK(sel.selected.size() == 3 || sel.selected.size() == 2);

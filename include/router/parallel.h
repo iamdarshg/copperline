@@ -103,11 +103,22 @@ inline constexpr std::size_t kProcessFixedBytes = 130ULL * 1024ULL * 1024ULL;
 // candidates fought over the same corridors. drone-arm was re-checked at this
 // value: still COMPLETE, 0 unconnected, verifier_ok, peak 219 MB.
 //
-// NOTE the second, independent constraint: concurrency is what the budget
-// buys, and batch width must never exceed it. A batch wider than the worker
-// pool queued candidates that were planned against a snapshot and then
-// committed together; on SDR that cost 1628 -> 859 connected (batch 7 with 3
-// workers). See effective_batch_width_for below.
+// Issue #71 NOTE -- batch width is NOT a memory cost. Batch width is the
+// length of the scheduler's SELECTION LIST; the memory a candidate actually
+// costs is borne by the worker that plans it, and memory_bounded_workers
+// already charges kPerCandidateBytes for each of those. Charging the same
+// constant a second time against the batch width double-counted it, and the
+// compounding made it far worse than 2x: batch width DIVIDES the work done per
+// epoch, so cutting it multiplies the epoch count needed to drain the backlog.
+//
+// Measured on pico-radio (273 tasks, 12-epoch gate budget, --route-k 4 pinned,
+// 4 workers in every arm, only the batch clamp varying):
+//   512 MB  -> batch  4 ->  13/340 connected, 59/273 tasks
+//  2048 MB  -> batch 21 -> 203/340 connected, 192/267 tasks
+// The frozen 2026-10-30 gate reached 217/340 with batch 8, which is consistent
+// with the wider-is-better curve; the clamp -- not the router -- is what
+// regressed it. Memory is still bounded by the worker count, which is what
+// this constant is for.
 inline constexpr std::size_t kPerCandidateBytes = 88ULL * 1024ULL * 1024ULL;
 // Starvation bonus per deferred epoch added to the scheduling value so
 // repeatedly deferred tasks rise to the front deterministically.
@@ -207,12 +218,17 @@ int memory_bounded_batch_width(int requested_width, std::size_t budget_bytes,
 int memory_bounded_concurrency(std::size_t budget_bytes,
                                std::size_t per_candidate_bytes = 0);
 
-// Batch width for a live run: never wider than the concurrency the budget
-// affords. A batch wider than that is a measured quality regression -- the
-// surplus members are planned against the pre-batch snapshot and then
-// committed alongside the ones that really ran, so they compete for corridors
-// they cannot all have. SDR at 400 MB: batch 7 reached 859/1728 connected,
-// batch 2 reached 1628/1728.
+// Batch width for a live run. Issue #71: this is deliberately NOT clamped by
+// the memory budget any more. A batch is the scheduler's selection LIST; the
+// per-candidate memory cost is charged exactly once, by
+// memory_bounded_workers, against the workers that actually plan candidates.
+// Clamping the list by kPerCandidateBytes charged that constant a second time
+// and, because width divides the work per epoch, compounded into an enormous
+// throughput loss (pico-radio, 12-epoch gate, --route-k 4 pinned, 4 workers in
+// both arms: batch 4 -> 13/340 connected, batch 21 -> 203/340). The width is
+// bounded by MaturityBudget::batch_width (a pure function of the backlog).
+// Kept declared so out-of-tree callers keep compiling; it returns the request
+// bounded only by the cheap slot floor below.
 int effective_batch_width_for(int requested_width, std::size_t budget_bytes);
 // Worker resolution: explicit --threads wins; 0/negative means "all CPUs".
 int resolve_worker_threads(int requested_threads);

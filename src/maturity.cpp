@@ -228,16 +228,31 @@ EffectiveSearchBudget effective_budget_for_phase(
     // byte-identical); large boards widen so the worker pool is saturated and
     // per-epoch scheduler/arbiter overhead is amortized over more work. This
     // is a pure function of remaining_count, so it stays thread- and timing-
-    // independent (the determinism contract is unchanged). Memory-bounded
-    // below: min(want, floor(budget/per_task)). No dense N^2 anywhere.
+    // independent (the determinism contract is unchanged). No dense N^2
+    // anywhere.
+    //
+    // Issue #71: the width is a SCHEDULING LIST length, so it is charged at
+    // the cost of a batch slot (a few dozen bytes of index, plus its corridor
+    // record), NOT at kPerCandidateBytes. The per-candidate memory cost is
+    // charged once, by memory_bounded_workers, against the workers that
+    // actually plan candidates. Charging it here as well meant a 400-512 MB
+    // budget silently capped the batch to 4-5, and since batch width divides
+    // the work done per epoch, that multiplied the epoch count needed to
+    // drain the backlog. Measured on pico-radio (273 tasks, 12-epoch gate,
+    // --route-k 4 pinned, 4 workers in both arms): batch 4 -> 13/340
+    // connected, batch 21 -> 203/340.
     int want_batch = 8;
     if (remaining_count >= 2048) want_batch = 64;
     else if (remaining_count >= 512) want_batch = 48;
     else if (remaining_count >= 128) want_batch = 32;
     if (want_batch > caps.max_batch_width) want_batch = caps.max_batch_width;
-    if (per_task_bytes == 0) per_task_bytes = 64ULL * 1024 * 1024;
+    // Cheap floor so an absurd width is still impossible on a tiny budget.
+    // 1 MiB per slot is ~3 orders of magnitude above the real cost of a list
+    // entry plus its corridor record; it exists to bound the list, not to
+    // model candidate memory (see the Issue #71 note above).
+    static constexpr std::size_t kBatchSlotBytes = 1ULL * 1024ULL * 1024ULL;
     if (memory_budget_bytes > 0) {
-        std::size_t bound = memory_budget_bytes / per_task_bytes;
+        std::size_t bound = memory_budget_bytes / kBatchSlotBytes;
         if (bound < 1) bound = 1;
         if (static_cast<std::size_t>(want_batch) > bound)
             want_batch = static_cast<int>(bound);

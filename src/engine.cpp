@@ -1421,15 +1421,18 @@ RouteReport RouterEngine::run() {
         epoch_hier.tube_half_nm = active_budget.hier_tube_half_nm;
         epoch_hier.max_grid_cells = active_budget.hier_max_grid_cells;
         BatchSchedOptions bsched;
-        // Never select more candidates than the memory budget can run at once:
-        // the surplus is planned against the pre-batch snapshot and committed
-        // with the rest, which was measured to cost quality outright (SDR,
-        // 400 MB: batch 7 -> 859 connected versus batch 2 -> 1628). Derived
-        // from the budget, NOT from the thread request, so the selection stays
-        // identical across --threads (see memory_bounded_concurrency).
-        bsched.batch_width = effective_batch_width_for(
-            static_cast<int>(active_budget.batch_width),
-            options_.memory_budget_bytes);
+        // Issue #71: batch width is the length of the SELECTION LIST, not a
+        // memory allocation. What a candidate costs in memory is borne by the
+        // worker that plans it, and memory_bounded_workers already charges
+        // kPerCandidateBytes for each of those. Charging the same constant
+        // again against the batch width double-counted it, and because batch
+        // width DIVIDES the work per epoch, the error compounded: on
+        // pico-radio (273 tasks, 12-epoch gate, --route-k 4 pinned, 4 workers
+        // in every arm) a 512 MB budget clamped the batch to 4 and reached
+        // 13/340 connected, while 2048 MB left it at 21 and reached 203/340.
+        // Memory stays bounded by the worker pool below; the width is bounded
+        // by the maturity budget and the backlog.
+        bsched.batch_width = static_cast<int>(active_budget.batch_width);
         bsched.interference_threshold = options_.batch_interference_threshold;
         bsched.relax_factor = options_.batch_relax_factor;
         bsched.max_relax_steps = options_.batch_max_relax_steps;

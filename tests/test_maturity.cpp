@@ -71,11 +71,11 @@ CT_TEST(maturity_easy_board_stays_open_and_cheap) {
     CT_CHECK_NEAR(b.weight_factor, 1.0, 1e-12);
     CT_CHECK(b.route_k == 1);
     CT_CHECK_NEAR(b.reservation_strength, 1.0, 1e-12);
-    // The legacy small-board width is 8, but the memory bound of last resort
-    // sits beneath it: kPerCandidateBytes is now the MEASURED 136 MB per
-    // concurrent candidate, so the shipped 600 MB budget holds 4, not 8.
-    CT_CHECK(b.batch_width ==
-             std::min(8, static_cast<int>(kRouterMemoryBudgetBytes / kPerCandidateBytes)));
+    // Issue #71: the legacy small-board width is 8 and the memory budget no
+    // longer clamps it, because batch width is a selection LIST length rather
+    // than an allocation. The per-candidate memory cost is charged against the
+    // worker pool (memory_bounded_workers), not against the list.
+    CT_CHECK(b.batch_width == 8);
     CT_CHECK_NEAR(b.history_growth, 1.0, 1e-12);
     CT_CHECK(b.ripup_breadth == 1);
     CT_CHECK(b.recovery_branches == 2);
@@ -198,25 +198,31 @@ CT_TEST(maturity_batch_width_scales_with_backlog_and_is_memory_bounded) {
                                           16, -1.0, remaining)
             .batch_width;
     };
-    // Large backlog widens toward the worker count, then the memory bound
-    // (kRouterMemoryBudgetBytes / kPerCandidateBytes) and the explicit cap,
-    // whichever is smaller. Derived from the constants so the test tracks the
-    // shipped budget instead of pinning a number.
-    const int mem_bound = static_cast<int>(kRouterMemoryBudgetBytes / kPerCandidateBytes);
-    CT_CHECK(mem_bound >= 1);
-    // Small/medium backlog wants the legacy width 8, but the memory bound of
-    // last resort still applies beneath it (it is 4 at the shipped 600 MB /
-    // 136 MB), so the expectation is the min, exactly as for the wider cases.
-    CT_CHECK(width_for(8, caps) == std::min(8, mem_bound));
-    CT_CHECK(width_for(32, caps) == std::min(8, mem_bound));
-    CT_CHECK(width_for(64, caps) == std::min(8, mem_bound));
-    CT_CHECK(width_for(128, caps) == std::min(32, mem_bound));
-    CT_CHECK(width_for(4096, caps) == std::min(64, mem_bound));
+    // Issue #71: batch width is a pure function of the live BACKLOG plus the
+    // explicit cap. It is deliberately no longer bounded by the memory budget:
+    // the width is the scheduler's selection LIST, and the per-candidate memory
+    // cost is charged once, against the worker pool. Clamping the list by
+    // kPerCandidateBytes double-charged that constant and, because width
+    // divides the work per epoch, compounded into a large throughput loss
+    // (measured on pico-radio at the 12-epoch gate: batch 4 -> 13/340
+    // connected versus batch 21 -> 203/340, both at 4 workers).
+    CT_CHECK(width_for(8, caps) == 8);
+    CT_CHECK(width_for(32, caps) == 8);
+    CT_CHECK(width_for(64, caps) == 8);
+    CT_CHECK(width_for(128, caps) == 32);
+    CT_CHECK(width_for(4096, caps) == 64);
     MaturityCaps capped;
     capped.max_batch_width = 12;
-    // The explicit cap wins over the phase want, but the memory bound is still
-    // a floor-of-last-resort beneath it.
-    CT_CHECK(width_for(4096, capped) == std::min(12, mem_bound));
+    // The explicit cap still wins over the phase want.
+    CT_CHECK(width_for(4096, capped) == 12);
+    // Regression guard: shrinking the budget must NOT shrink the width.
+    const int width_full = width_for(4096, caps);
+    const int width_tiny =
+        effective_budget_for_phase(st, base_astar(), HierarchyConfig{}, caps,
+                                   256ULL * 1024 * 1024, kPerCandidateBytes, 16,
+                                   -1.0, 4096)
+            .batch_width;
+    CT_CHECK(width_tiny == width_full);
 }
 
 CT_TEST(maturity_same_board_escalates_with_occupancy_and_stalls) {
@@ -517,17 +523,34 @@ CT_TEST(maturity_engine_report_carries_phase_and_budget) {
 
 CT_TEST(maturity_memory_budget_bounds_batch_k_beam) {
     MaturityThresholds th;
-    // A tiny memory budget clamps every memory-hungry param; the schedule
-    // stays deterministic and >= 1 everywhere.
     BoardMaturityState dense = update_maturity(dense_input(), th, nullptr, 0.10);
     MaturityCaps caps;
+    // Issue #71: batch width is NOT memory-bounded any more. It is the length
+    // of the scheduler's selection LIST; the per-candidate memory cost is
+    // charged once against the worker pool by memory_bounded_workers. It used
+    // to be clamped to floor(budget / per_task_bytes) = 4 here, and because
+    // batch width divides the work per epoch that turned into a catastrophic
+    // throughput loss on real boards (pico-radio at the 12-epoch gate budget:
+    // batch 4 -> 13/340 connected versus batch 21 -> 203/340).
+    //
+    // route_k and recovery_beam ARE genuine memory (each alternative
+    // materializes its own corridor set), so a small budget still clamps them.
     EffectiveSearchBudget b = effective_budget_for_phase(
         dense, base_astar(), HierarchyConfig{}, caps,
         256ULL * 1024 * 1024, 64ULL * 1024 * 1024, 4, -1.0, 6);
-    CT_CHECK(b.batch_width == 4);  // floor(256/64)
+    // Backlog-driven width for this 6-task input; the tiny budget must not
+    // shrink it (this is the Issue #71 regression guard).
+    CT_CHECK(b.batch_width == 8);
     CT_CHECK(b.route_k >= 1 && b.route_k <= 12);
     CT_CHECK(b.recovery_beam >= 1);
     CT_CHECK(b.threads_effective == 4);
+    // Round-tripping the same inputs must be identical, and a budget 8x larger
+    // must not change the width either -- the width is a function of the
+    // backlog, not of the budget.
+    EffectiveSearchBudget big = effective_budget_for_phase(
+        dense, base_astar(), HierarchyConfig{}, caps,
+        2048ULL * 1024 * 1024, 64ULL * 1024 * 1024, 4, -1.0, 6);
+    CT_CHECK(big.batch_width == b.batch_width);
     // Explicit --threads-style resolution is honored (0 = auto handled by
     // resolve_worker_threads at the engine boundary).
     CT_CHECK(resolve_worker_threads(0) >= 1);

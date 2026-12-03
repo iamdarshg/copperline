@@ -376,9 +376,16 @@ int memory_bounded_concurrency(std::size_t budget_bytes,
 }
 
 int effective_batch_width_for(int requested_width, std::size_t budget_bytes) {
+    // Issue #71: batch width is a selection-list length, not a memory
+    // allocation -- see the header note. Only a cheap sanity floor applies,
+    // matching the one in src/maturity.cpp.
     if (requested_width < 1) return 1;
-    const int conc = memory_bounded_concurrency(budget_bytes);
-    return requested_width < conc ? requested_width : conc;
+    static constexpr std::size_t kBatchSlotBytes = 1ULL * 1024ULL * 1024ULL;
+    if (budget_bytes == 0) return requested_width;
+    const std::size_t bound = budget_bytes / kBatchSlotBytes;
+    const std::size_t capped = bound < 1 ? 1 : bound;
+    return requested_width < static_cast<int>(capped) ? requested_width
+                                                     : static_cast<int>(capped);
 }
 
 int resolve_worker_threads(int requested_threads) {
@@ -408,9 +415,14 @@ BatchSelection select_interference_batch(const std::vector<int>& ordered_global_
                                          const std::vector<Corridor>& corridors,
                                          const BatchSchedOptions& opts) {
     BatchSelection out;
-    out.effective_width =
-        memory_bounded_batch_width(opts.batch_width, opts.memory_budget_bytes,
-                                   opts.per_task_bytes);
+    // Issue #71: no memory clamp on the width. A batch is a SELECTION LIST;
+    // the memory a candidate costs is borne by the worker that plans it and is
+    // already charged by memory_bounded_workers. Clamping the list length by
+    // kPerCandidateBytes double-charged the same constant, and because batch
+    // width divides the work per epoch the error compounded (pico-radio at a
+    // 12-epoch gate: batch 4 -> 13/340 connected, batch 21 -> 203/340).
+    // The caller has already bounded the width by the maturity budget.
+    out.effective_width = opts.batch_width;
     out.threshold_used = opts.interference_threshold;
     if (ordered_global_idx.empty() || out.effective_width < 1) return out;
     double threshold = opts.interference_threshold;
