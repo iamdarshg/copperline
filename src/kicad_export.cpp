@@ -147,6 +147,11 @@ std::string board_to_kicad_pcb(const Board& board) {
         else
             fps[t.component].push_back(&t);
     }
+    // Issue #65: netless pads ride along in the same footprint they came from, so
+    // the emitted land pattern matches the source. They carry net 0 on output.
+    for (const auto& t : board.mechanical_pads) {
+        if (!t.component.empty()) fps[t.component].push_back(&t);
+    }
     std::size_t tstamp = 1;
     auto emit_footprint = [&](const std::string& ref, std::vector<const Terminal*> terms) {
         std::sort(terms.begin(), terms.end(), [](const Terminal* a, const Terminal* b) {
@@ -174,15 +179,34 @@ std::string board_to_kicad_pcb(const Board& board) {
             PadShape shape = PadShape::kRect;
             double rot = 0.0;
             Coord corner_r = 0;
+            Coord hole = 0;  // Issue #65: drill diameter for thru-hole pads
             std::vector<LayerId> layers;
         };
         std::vector<Merged> merged;
+        // Issue #65: a pad with no pin NUMBER still needs a stable identity for
+        // the cross-layer merge. This loop used to compare `m.pin` against the
+        // raw `t->pin`, but the fallback name is synthesised as "P<id>" inside
+        // the insert branch -- so for every anonymous pad the comparison saw
+        // "P123" vs "" and never joined. That left one pad per copper layer for
+        // THT pads whose pin string is empty (measured on the issue #65 board:
+        // J401 58 terminals -> 16 pads, U301 119 -> 56, U203 43 -> 15, J1301
+        // 32 -> 4).
+        //
+        // The key must be the RAW pin, not the synthesised name: a fanned
+        // thru-hole pad gets a fresh Terminal::id per layer, so keying on the id
+        // makes every fan copy unique and the merge can never fire (measured:
+        // that variant emitted 1983 pads for a board with 1878). Two pads that
+        // share an empty pin AND position AND size AND shape AND rotation are
+        // the same physical pad, which is exactly what the merge should join.
+        // The display name is derived separately at emit time.
+        auto pin_key = [](const Terminal* t) { return t->pin; };
         for (const Terminal* t : terms) {
             bool joined = false;
             for (auto& m : merged) {
-                if (m.pin == t->pin && m.pos == t->pos && m.w == t->pad_w_nm &&
+                if (m.pin == pin_key(t) && m.pos == t->pos && m.w == t->pad_w_nm &&
                     m.h == t->pad_h_nm && m.shape == t->shape &&
-                    m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm) {
+                    m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm &&
+                    m.hole == t->hole_d_nm) {
                     if (std::find(m.layers.begin(), m.layers.end(), t->layer) ==
                         m.layers.end())
                         m.layers.push_back(t->layer);
@@ -192,7 +216,7 @@ std::string board_to_kicad_pcb(const Board& board) {
             }
             if (!joined) {
                 Merged m;
-                m.pin = t->pin.empty() ? ("P" + std::to_string(t->id)) : t->pin;
+                m.pin = pin_key(t);
                 m.net = t->net;
                 m.pos = t->pos;
                 m.w = t->pad_w_nm;
@@ -200,24 +224,57 @@ std::string board_to_kicad_pcb(const Board& board) {
                 m.shape = t->shape;
                 m.rot = t->rotation_deg;
                 m.corner_r = t->corner_r_nm;
+                m.hole = t->hole_d_nm;
                 m.layers.push_back(t->layer);
                 merged.push_back(m);
             }
         }
-        std::sort(merged.begin(), merged.end(),
-                  [](const Merged& a, const Merged& b) { return a.pin < b.pin; });
+        std::sort(merged.begin(), merged.end(), [](const Merged& a, const Merged& b) {
+            if (a.pin != b.pin) return a.pin < b.pin;
+            // Issue #65: anonymous pads all key on the empty pin, and std::sort
+            // is not stable, so without a positional tie-break the emitted pad
+            // order would vary between runs on identical input.
+            if (a.pos.x != b.pos.x) return a.pos.x < b.pos.x;
+            if (a.pos.y != b.pos.y) return a.pos.y < b.pos.y;
+            return a.w < b.w;
+        });
         const Point org = merged.empty() ? Point{0, 0} : merged.front().pos;
         std::string fplayer = "F.Cu";
         if (!merged.empty()) fplayer = layer_of(merged.front().layers.front());
         os << "  (footprint \"Copperline:PAD\" (layer \"" << esc(fplayer) << "\") (uuid \""
            << item_uuid(tstamp++) << "\") (at " << mm_str(org.x) << " " << mm_str(org.y) << ")\n";
-        os << "    (fp_text reference \"" << esc(ref) << "\" (at 0 -1.5) (layer \"F.SilkS\"))\n";
-        os << "    (fp_text value \"copperline\" (at 0 1.5) (layer \"F.Fab\"))\n";
+        // Issue #65: these synthetic footprints sit ON TOP of real copper, so
+        // silk here guarantees silk_over_copper / silk_overlap / silk_edge_clearance
+        // against whatever the footprint's pads belong to (measured: 199 + 199 +
+        // 39 = 437 DRC errors purely from two text items). Fabrication text does
+        // not need silk; keep it on F.Fab and hidden.
+        os << "    (fp_text reference \"" << esc(ref)
+           << "\" (at 0 -1.5) (layer \"F.Fab\") hide)\n";
+        os << "    (fp_text value \"copperline\" (at 0 1.5) (layer \"F.Fab\") hide)\n";
+        // Issue #65: an anonymous pad keys on the empty pin, so give it a stable
+        // display name here (its index in the sorted merge list) rather than a
+        // per-Terminal id that changes with layer fan-out.
+        std::map<std::string, int> anon_seen;
         for (const auto& m : merged) {
             auto nit = net_num.find(m.net);
             int nnum = nit == net_num.end() ? 0 : nit->second;
             const NetInfo* ni = board.find_net(m.net);
             std::string nname = ni ? ni->name : "";
+            // Issue #65: a pad with no net must omit the `(net ...)` atom
+            // entirely. KiCad writes netless pads that way, and our own importer
+            // reads `(net 0 "")` as "unconnected" but KiCad itself renders it as
+            // an empty-named net rather than no net.
+            const bool has_net = m.net >= 0 && nnum != 0;
+            std::string net_atom;
+            if (has_net) {
+                net_atom = " (net " + std::to_string(nnum) + " \"" + esc(nname) + "\")";
+            }
+            // Issue #65: a thru-hole pad MUST carry its drill or KiCad rejects
+            // the padstack ("PTH pad hole size must be larger than 0.000004 mm").
+            std::string drill_atom;
+            if (m.hole > 0) drill_atom = " (drill " + std::string(mm_str(m.hole)) + ")";
+            std::string pad_name = m.pin;
+            if (pad_name.empty()) pad_name = "P" + std::to_string(++anon_seen[""]);
             double px = nm_to_mm(m.pos.x - org.x), py = nm_to_mm(m.pos.y - org.y);
             char xb[64], yb[64];
             std::snprintf(xb, sizeof(xb), "%.6f", px);
@@ -277,26 +334,24 @@ std::string board_to_kicad_pcb(const Board& board) {
                 // partial span; reserve `thru_hole` for a genuine full span.
                 std::size_t span = 0;
                 for (LayerId l : m.layers) (void)l, ++span;
-                const bool all_layers = span >= board.layers.size();                os << "    (pad \"" << esc(m.pin) << "\" "
+                const bool all_layers = span >= board.layers.size();                os << "    (pad \"" << esc(pad_name) << "\" "
                    << (all_layers ? "thru_hole " : "smd ") << shape_kw << " (at " << xb
                    << " " << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h)
-                   << ")" << rr_atom << " (layers";
+                   << ")" << rr_atom << drill_atom << " (layers";
                 if (all_layers) {
                     os << " \"*.Cu\"";
                 } else {
                     for (LayerId l : m.layers) os << " \"" << esc(layer_of(l)) << "\"";
                 }
-                os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
-                   << item_uuid(tstamp++) << "\"))\n";
+                os << ")" << net_atom << " (uuid \"" << item_uuid(tstamp++) << "\"))\n";
             } else {
                 std::string ln = layer_of(m.layers.front());
-                os << "    (pad \"" << esc(m.pin) << "\" smd " << shape_kw << " (at " << xb << " "
+                os << "    (pad \"" << esc(pad_name) << "\" smd " << shape_kw << " (at " << xb << " "
                    << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h) << ")"
-                   << rr_atom << " (layers \"" << esc(ln) << "\"";
+                   << rr_atom << drill_atom << " (layers \"" << esc(ln) << "\"";
                 if (ln == "F.Cu") os << " \"F.Paste\" \"F.Mask\"";
                 if (ln == "B.Cu") os << " \"B.Paste\" \"B.Mask\"";
-                os << ") (net " << nnum << " \"" << esc(nname) << "\") (uuid \""
-                   << item_uuid(tstamp++) << "\"))\n";
+                os << ")" << net_atom << " (uuid \"" << item_uuid(tstamp++) << "\"))\n";
             }
         }
         os << "  )\n";
@@ -308,9 +363,54 @@ std::string board_to_kicad_pcb(const Board& board) {
     }
 
     // ---- outline ----
-    os << "  (gr_rect (start 0 0) (end " << mm_str(board.width_nm) << " "
-       << mm_str(board.height_nm) << ") (layer \"Edge.Cuts\") (width 0.05) (fill none) (uuid \""
-       << item_uuid(tstamp++) << "\"))\n";
+    // Issue #65: emit the Edge.Cuts records the board actually declared. This
+    // used to synthesise a single `gr_rect` from width_nm/height_nm, so a board
+    // with rounded corners, arcs, slots or internal cutouts lost them all
+    // (measured: 36 records in, 1 out). Fall back to the rectangle only when the
+    // source carried no outline at all, which keeps JSON boards and synthetic
+    // tests exporting exactly as before.
+    if (board.outline.empty()) {
+        os << "  (gr_rect (start 0 0) (end " << mm_str(board.width_nm) << " "
+           << mm_str(board.height_nm) << ") (layer \"Edge.Cuts\") (width 0.05) (fill none) (uuid \""
+           << item_uuid(tstamp++) << "\"))\n";
+    }
+    for (const auto& r : board.outline) {
+        const auto px = [&](Coord v) { return mm_str(v); };
+        switch (r.kind) {
+            case OutlineRecord::kLine:
+                os << "  (gr_line (start " << px(r.a.x) << " " << px(r.a.y) << ") (end "
+                   << px(r.b.x) << " " << px(r.b.y) << ") (stroke (width "
+                   << mm_str(r.width_nm) << ") (type default)) (layer \"Edge.Cuts\")"
+                   << " (uuid \"" << item_uuid(tstamp++) << "\"))\n";
+                break;
+            case OutlineRecord::kArc:
+                os << "  (gr_arc (start " << px(r.a.x) << " " << px(r.a.y) << ") (mid "
+                   << px(r.mid.x) << " " << px(r.mid.y) << ") (end " << px(r.b.x) << " "
+                   << px(r.b.y) << ") (stroke (width " << mm_str(r.width_nm)
+                   << ") (type default)) (layer \"Edge.Cuts\") (uuid \"" << item_uuid(tstamp++)
+                   << "\"))\n";
+                break;
+            case OutlineRecord::kCircle:
+                os << "  (gr_circle (center " << px(r.a.x) << " " << px(r.a.y) << ") (end "
+                   << px(r.a.x + r.radius) << " " << px(r.a.y) << ") (stroke (width "
+                   << mm_str(r.width_nm) << ") (type default)) (layer \"Edge.Cuts\")"
+                   << " (fill none) (uuid \"" << item_uuid(tstamp++) << "\"))\n";
+                break;
+            case OutlineRecord::kRect:
+                os << "  (gr_rect (start " << px(r.a.x) << " " << px(r.a.y) << ") (end "
+                   << px(r.b.x) << " " << px(r.b.y) << ") (stroke (width "
+                   << mm_str(r.width_nm) << ") (type default)) (layer \"Edge.Cuts\")"
+                   << " (fill none) (uuid \"" << item_uuid(tstamp++) << "\"))\n";
+                break;
+            case OutlineRecord::kPoly:
+                os << "  (gr_poly (pts";
+                for (const auto& p : r.pts) os << " (xy " << px(p.x) << " " << px(p.y) << ")";
+                os << ") (stroke (width " << mm_str(r.width_nm) << ") (type default))"
+                   << " (layer \"Edge.Cuts\") (fill none) (uuid \"" << item_uuid(tstamp++)
+                   << "\"))\n";
+                break;
+        }
+    }
 
     // ---- committed copper: deterministic net/id order ----
     std::vector<const TraceSeg*> segs;

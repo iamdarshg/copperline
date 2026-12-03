@@ -84,6 +84,12 @@ struct Terminal {
     PadShape shape = PadShape::kRect;
     double rotation_deg = 0.0;  // absolute pad rotation
     Coord corner_r_nm = 0;      // roundrect corner radius
+    // Issue #65: drill diameter for a thru-hole pad. Without it the writer
+    // emitted `thru_hole` with no `(drill ...)`, which KiCad rejects as
+    // "PTH pad hole size must be larger than 0.000004 mm" (padstack_invalid) and
+    // "min hole 0.1000 mm; actual 0.0000 mm" (drill_out_of_range) -- 46 errors
+    // on the issue #65 board alone. 0 means "no hole" and stays SMD.
+    Coord hole_d_nm = 0;
     // Conservative axis-aligned bounding box of the true shape (broadphase
     // and legacy callers). Shape starts at the centre; rotation-aware.
     Rect pad_rect() const;
@@ -421,6 +427,22 @@ struct BoardDefaults {
     double temp_rise_c = 20.0;
 };
 
+// Issue #65: the board edge as the file actually declared it. The model used to
+// keep only width_nm/height_nm (a bounding box), so the writer synthesised a
+// single `gr_rect` and every real outline -- rounded corners, arcs, slots,
+// internal cutouts -- was lost on export. Measured on the issue #65 board:
+// 36 Edge.Cuts records in, 1 out.
+struct OutlineRecord {
+    enum Kind { kLine = 0, kArc = 1, kCircle = 2, kRect = 3, kPoly = 4 };
+    int kind = kLine;
+    Point a{};       // line/rect start, arc start, circle centre
+    Point b{};       // line/rect end, arc end
+    Point mid{};     // arc midpoint (KiCad's (mid ...))
+    Coord radius = 0;         // circle radius
+    std::vector<Point> pts;   // poly vertices
+    Coord width_nm = mm_to_nm(0.05);
+};
+
 struct Board {
     Coord width_nm = 0;
     Coord height_nm = 0;
@@ -432,6 +454,14 @@ struct Board {
     std::vector<Keepout> keepouts;
     std::vector<PlaneZone> planes;  // issue #16: declared plane/zone copper
     std::vector<DiffPair> diffpairs;  // issue #12: differential-pair declarations
+    std::vector<OutlineRecord> outline;  // issue #65: Edge.Cuts as declared
+    // Issue #65: pads with no net (mechanical, shield, FBGA keep-outs, no-connect
+    // balls). These are deliberately NOT in `terminals`: a netless pad is not a
+    // routing endpoint, and adding them there would change every solve. They are
+    // kept separately so the writer can emit them, because dropping them makes
+    // the land pattern unbuildable. Measured on the issue #65 board: 256 netless
+    // pads in the file, 0 in the model, 0 in the output.
+    std::vector<Terminal> mechanical_pads;
     BoardDefaults defaults;
     std::string source_format;  // "json" | "kicad_pcb" | ...
     std::string source_file;

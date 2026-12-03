@@ -10,6 +10,7 @@
 #include "router/board.h"
 
 #include <cmath>
+#include <algorithm>
 #include <fstream>
 #include <map>
 #include <numbers>
@@ -89,6 +90,9 @@ struct PendingPad {
     std::string net_name;
     std::vector<std::string> layers;
     bool has_size = false;
+    // Issue #65: `(drill 0.8)` / `(drill oval 0.8 1.2)`. Without this the writer
+    // emitted thru_hole pads with no hole at all.
+    double drill_mm = 0.0;
 };
 
 // Memory bound (router <= 2048MB total): copper-zone polygons are capped;
@@ -344,6 +348,17 @@ class KicadImport {
                 p.has_size = true;
             }
         }
+        if (const SexprNode* drill = pad->find_child("drill")) {
+            auto v = tail_atoms(drill);
+            // `(drill 0.8)`, `(drill oval 0.8 1.2)`; ignore the oval keyword.
+            for (const auto& a : v) {
+                if (is_integer_atom(a) || (!a.empty() && (std::isdigit((unsigned char)a[0]) ||
+                                                          a[0] == '-' || a[0] == '.'))) {
+                    p.drill_mm = num(a, "pad drill");
+                    break;
+                }
+            }
+        }
         if (const SexprNode* net = pad->find_child("net")) {
             auto v = tail_atoms(net);
             if (!v.empty()) {
@@ -381,12 +396,20 @@ class KicadImport {
             auto it = net_name_to_id_.find(p.net_name);
             if (it != net_name_to_id_.end()) resolved = it->second;
         }
+        // Issue #65: a netless pad is still real copper on the board. It must
+        // not become a routing endpoint (that would change every solve), but it
+        // must survive to the writer or the land pattern is unbuildable. Record
+        // it into mechanical_pads instead of dropping it.
+        bool mechanical = false;
         if (resolved < 0) {
-            if (!p.has_net || p.net == 0) return;  // unconnected / mechanical
-            auto it = net_num_to_id_.find(p.net);
-            if (it != net_num_to_id_.end()) resolved = it->second;
+            if (!p.has_net || p.net == 0) {
+                mechanical = true;  // unconnected / mechanical / keep-out
+            } else {
+                auto it = net_num_to_id_.find(p.net);
+                if (it != net_num_to_id_.end()) resolved = it->second;
+            }
         }
-        if (resolved < 0) {
+        if (resolved < 0 && !mechanical) {
             warn("pad " + ref + ":" + p.number + " on unknown net; skipped");
             return;
         }
@@ -466,8 +489,14 @@ class KicadImport {
             t.shape = shape;
             t.rotation_deg = pad_rot;
             t.corner_r_nm = corner_r;
+            t.hole_d_nm = mm_to_nm(p.drill_mm);
             t.component = ref;
             t.pin = p.number;
+            if (mechanical) {
+                // Issue #65: kept for the writer, never a routing endpoint.
+                b.mechanical_pads.push_back(t);
+                continue;
+            }
             b.terminals.push_back(t);
             if (NetInfo* n = b.find_net(t.net)) n->terminals.push_back(t.id);
         }
@@ -731,6 +760,85 @@ class KicadImport {
     }
 
     void parse_drawings_outline(const SexprNode* pcb) {
+        // Issue #65: capture the Edge.Cuts geometry itself, not just its extent.
+        // The records are translated by the same origin (ox, oy) as everything
+        // else in finish_bounds(), so they stay consistent with the copper.
+        auto pts_of = [&](const SexprNode* n) {
+            std::vector<Point> out;
+            const SexprNode* pts = n->find_child("pts");
+            if (!pts) return out;
+            for (const SexprNode* xy : pts->find_all("xy")) {
+                auto a = tail_atoms(xy);
+                if (a.size() >= 2)
+                    out.push_back({mm_to_nm(num(a[0], "edge pts")), mm_to_nm(num(a[1], "edge pts"))});
+            }
+            if (const SexprNode* arc = pts->find_child("arc")) {
+                std::vector<Point> seg;
+                for (const char* k : {"start", "mid", "end"}) {
+                    const SexprNode* c = arc->find_child(k);
+                    if (!c) continue;
+                    auto a = tail_atoms(c);
+                    if (a.size() >= 2)
+                        seg.push_back({mm_to_nm(num(a[0], "edge arc")),
+                                       mm_to_nm(num(a[1], "edge arc"))});
+                }
+                if (seg.size() == 3) {
+                    // Flatten a poly arc into a chord-sampled record chain so the
+                    // model needs no arc maths; 16 segments is well inside the
+                    // 0.05 mm drawing width for a board-scale radius.
+                    const double ax = nm_to_mm(seg[0].x), ay = nm_to_mm(seg[0].y);
+                    const double mx = nm_to_mm(seg[1].x), my = nm_to_mm(seg[1].y);
+                    const double bx = nm_to_mm(seg[2].x), by = nm_to_mm(seg[2].y);
+                    // Circumcentre of the three points.
+                    const double d =
+                        2.0 * (ax * (my - by) + mx * (by - ay) + bx * (ay - my));
+                    if (std::fabs(d) > 1e-12) {
+                        const double a2 = ax * ax + ay * ay, m2 = mx * mx + my * my,
+                                     b2 = bx * bx + by * by;
+                        const double cx = (a2 * (my - by) + m2 * (by - ay) + b2 * (ay - my)) / d;
+                        const double cy = (a2 * (bx - mx) + m2 * (ax - bx) + b2 * (mx - ax)) / d;
+                        const double r = std::hypot(ax - cx, ay - cy);
+                        double t0 = std::atan2(ay - cy, ax - cx);
+                        double tm = std::atan2(my - cy, mx - cx);
+                        double t1 = std::atan2(by - cy, bx - cx);
+                        auto norm = [](double t) {
+                            while (t < 0) t += 2 * 3.14159265358979323846;
+                            while (t >= 2 * 3.14159265358979323846) t -= 2 * 3.14159265358979323846;
+                            return t;
+                        };
+                        t0 = norm(t0); tm = norm(tm); t1 = norm(t1);
+                        double sweep = t1 - t0;
+                        if (sweep < 0) sweep += 2 * 3.14159265358979323846;
+                        // The mid point tells us which way round we go.
+                        double to_mid = tm - t0;
+                        if (to_mid < 0) to_mid += 2 * 3.14159265358979323846;
+                        if (to_mid > sweep) sweep -= 2 * 3.14159265358979323846;
+                        const int steps = 16;
+                        for (int i = 1; i <= steps; ++i) {
+                            const double t = t0 + sweep * i / steps;
+                            out.push_back({mm_to_nm(cx + r * std::cos(t)),
+                                           mm_to_nm(cy + r * std::sin(t))});
+                        }
+                    } else {
+                        out.push_back(seg[2]);
+                    }
+                }
+            }
+            return out;
+        };
+        auto width_of = [&](const SexprNode* n) -> Coord {
+            if (const SexprNode* st = n->find_child("stroke")) {
+                if (const SexprNode* w = st->find_child("width")) {
+                    auto a = tail_atoms(w);
+                    if (!a.empty()) return mm_to_nm(num(a[0], "edge width"));
+                }
+            }
+            if (const SexprNode* w = n->find_child("width")) {
+                auto a = tail_atoms(w);
+                if (!a.empty()) return mm_to_nm(num(a[0], "edge width"));
+            }
+            return mm_to_nm(0.05);
+        };
         for (const SexprNode* g : pcb->find_all("gr_line")) {
             if (!on_edge_cuts(g)) continue;
             const SexprNode* s = g->find_child("start");
@@ -740,6 +848,58 @@ class KicadImport {
             if (sa.size() < 2 || ea.size() < 2) continue;
             note_edge_point(num(sa[0], "gr_line"), num(sa[1], "gr_line"));
             note_edge_point(num(ea[0], "gr_line"), num(ea[1], "gr_line"));
+            OutlineRecord r;
+            r.kind = OutlineRecord::kLine;
+            r.a = {mm_to_nm(num(sa[0], "gr_line")), mm_to_nm(num(sa[1], "gr_line"))};
+            r.b = {mm_to_nm(num(ea[0], "gr_line")), mm_to_nm(num(ea[1], "gr_line"))};
+            r.width_nm = width_of(g);
+            result_.board.outline.push_back(r);
+        }
+        for (const SexprNode* g : pcb->find_all("gr_arc")) {
+            if (!on_edge_cuts(g)) continue;
+            OutlineRecord r;
+            r.kind = OutlineRecord::kArc;
+            r.width_nm = width_of(g);
+            for (const char* k : {"start", "mid", "end"}) {
+                if (const SexprNode* c = g->find_child(k)) {
+                    auto a = tail_atoms(c);
+                    if (a.size() >= 2) {
+                        const Point q{mm_to_nm(num(a[0], "gr_arc")), mm_to_nm(num(a[1], "gr_arc"))};
+                        note_edge_point(nm_to_mm(q.x), nm_to_mm(q.y));
+                        if (k[0] == 's') r.a = q;
+                        else if (k[0] == 'm') r.mid = q;
+                        else r.b = q;
+                    }
+                }
+            }
+            result_.board.outline.push_back(r);
+        }
+        for (const SexprNode* g : pcb->find_all("gr_circle")) {
+            if (!on_edge_cuts(g)) continue;
+            const SexprNode* c = g->find_child("center");
+            const SexprNode* e = g->find_child("end");
+            if (!c || !e) continue;
+            auto ca = tail_atoms(c), ea = tail_atoms(e);
+            if (ca.size() < 2 || ea.size() < 2) continue;
+            OutlineRecord r;
+            r.kind = OutlineRecord::kCircle;
+            r.a = {mm_to_nm(num(ca[0], "gr_circle")), mm_to_nm(num(ca[1], "gr_circle"))};
+            const Point rim{mm_to_nm(num(ea[0], "gr_circle")), mm_to_nm(num(ea[1], "gr_circle"))};
+            r.radius = static_cast<Coord>(std::hypot((double)(rim.x - r.a.x),
+                                                    (double)(rim.y - r.a.y)));
+            r.width_nm = width_of(g);
+            note_edge_point(nm_to_mm(r.a.x - r.radius), nm_to_mm(r.a.y - r.radius));
+            note_edge_point(nm_to_mm(r.a.x + r.radius), nm_to_mm(r.a.y + r.radius));
+            result_.board.outline.push_back(r);
+        }
+        for (const SexprNode* g : pcb->find_all("gr_poly")) {
+            if (!on_edge_cuts(g)) continue;
+            OutlineRecord r;
+            r.kind = OutlineRecord::kPoly;
+            r.pts = pts_of(g);
+            r.width_nm = width_of(g);
+            for (const auto& p : r.pts) note_edge_point(nm_to_mm(p.x), nm_to_mm(p.y));
+            if (!r.pts.empty()) result_.board.outline.push_back(r);
         }
         for (const SexprNode* g : pcb->find_all("gr_rect")) {
             if (!on_edge_cuts(g)) continue;
@@ -750,6 +910,12 @@ class KicadImport {
             if (sa.size() < 2 || ea.size() < 2) continue;
             note_edge_point(num(sa[0], "gr_rect"), num(sa[1], "gr_rect"));
             note_edge_point(num(ea[0], "gr_rect"), num(ea[1], "gr_rect"));
+            OutlineRecord r;
+            r.kind = OutlineRecord::kRect;
+            r.a = {mm_to_nm(num(sa[0], "gr_rect")), mm_to_nm(num(sa[1], "gr_rect"))};
+            r.b = {mm_to_nm(num(ea[0], "gr_rect")), mm_to_nm(num(ea[1], "gr_rect"))};
+            r.width_nm = width_of(g);
+            result_.board.outline.push_back(r);
         }
     }
 
@@ -874,6 +1040,10 @@ class KicadImport {
             t.pos.x -= mm_to_nm(ox);
             t.pos.y -= mm_to_nm(oy);
         }
+        for (auto& t : b.mechanical_pads) {
+            t.pos.x -= mm_to_nm(ox);
+            t.pos.y -= mm_to_nm(oy);
+        }
         for (auto& t : b.traces) {
             t.a.x -= mm_to_nm(ox);
             t.a.y -= mm_to_nm(oy);
@@ -892,6 +1062,21 @@ class KicadImport {
             for (auto& p : z.poly) {
                 p.x -= mm_to_nm(ox);
                 p.y -= mm_to_nm(oy);
+            }
+        }
+        // Issue #65: the outline rides the same origin shift as the copper, or
+        // the emitted Edge.Cuts would sit offset from the pads it frames.
+        const Coord odx = mm_to_nm(ox), ody = mm_to_nm(oy);
+        for (auto& r : b.outline) {
+            r.a.x -= odx;
+            r.a.y -= ody;
+            r.b.x -= odx;
+            r.b.y -= ody;
+            r.mid.x -= odx;
+            r.mid.y -= ody;
+            for (auto& p : r.pts) {
+                p.x -= odx;
+                p.y -= ody;
             }
         }
         b.width_nm = mm_to_nm(x1 - x0);
@@ -1159,3 +1344,4 @@ ImportResult KicadPcbImporter::import_text(const std::string& text, const std::s
 }
 
 }  // namespace copperline
+
