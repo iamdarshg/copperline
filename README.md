@@ -88,7 +88,7 @@ python3 route.py fixtures/minimal.kicad_pcb --output routed.kicad_pcb --threads 
 ```
 
 `--json` mode: stdout contains **only** JSON. Diagnostics go to stderr.
-The Python launcher uses the native binary, can take an explicit `--router`, and saves a report and stdout/stderr logs next to the output. It passes the router’s memory budget, not an operating-system RAM limit. The existing Windows PowerShell launcher is unchanged. Independently check the written board with KiCad DRC.
+The Python launcher uses the native binary, can take an explicit `--router`, and saves a report and stdout/stderr logs next to the output. It passes the router’s memory budget, not an operating-system RAM limit. The existing Windows PowerShell launcher is unchanged. Treat the emitted `.kicad_pcb` as a routing preview. A `COMPLETE` report can still lose netless pads, plated drill data, or outline records on export ([#65](https://github.com/iamdarshg/copperline/issues/65)). Before sending a native KiCad board to fabrication, compare its land pattern, holes and outline against the original and run KiCad DRC with the matching project rules.
 
 `--quiet` suppresses everything but errors. Schemas are versioned, e.g.
 `"schema": "copperline/route-report/1"`.
