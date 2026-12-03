@@ -474,12 +474,30 @@ class KicadImport {
         double px = fx + ox, py = fy + oy;
 
         std::vector<LayerId> copper;
+        // KiCad writes a plated-through land as `(layers "*.Cu" "*.Mask")` and a
+        // non-plated mounting land identically. `*.Cu` is a WILDCARD, not a
+        // layer name, so copper_layer() returned -1 for it and such a pad fell
+        // through to the "default: footprint side" branch below -- ONE terminal
+        // on F.Cu (or B.Cu) for a hole whose barrel is copper on EVERY layer.
+        // The sparse graph then blocked just that one layer, and traces on the
+        // rest ran straight through the land. Measured on a real 8-layer board
+        // (275 netless pads, 129 of them sitting on a real land): 7
+        // `clearance 0.059575mm below 0.070000mm between ? (pad, L0) and
+        // I2S0_SCLK (trace, L0)` rows, plus `-0.045000mm` rows on L7 for a land
+        // that was modelled on L0 only -- i.e. the trace was inside the barrel.
+        bool all_copper = false;
+        for (const auto& l : p.layers) {
+            if (l == "*.Cu" || l == "F&B.Cu") {
+                all_copper = true;
+                break;
+            }
+        }
         for (const auto& l : p.layers) {
             if (!ends_with_ci(l, ".Cu")) continue;
             LayerId id = copper_layer(l, true);
             if (id >= 0) copper.push_back(id);
         }
-        if (p.type == "thru_hole") {
+        if (p.type == "thru_hole" || all_copper) {
             if (!warned_tht_) {
                 warn("thru-hole pads fanned to every copper layer (one terminal each)");
                 warned_tht_ = true;

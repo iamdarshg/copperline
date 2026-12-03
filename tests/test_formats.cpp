@@ -1505,4 +1505,88 @@ CT_TEST(dsn_phase2_fields_do_not_affect_geometry) {
     CT_CHECK(ir.board.nets[0].min_width_nm == mm_to_nm(0.5));
 }
 
+// KiCad writes a plated or non-plated through land as `(layers "*.Cu" ...)`.
+// `*.Cu` is a WILDCARD, not a layer name, so a naive name lookup returns -1 and
+// the pad silently collapses to the single "footprint side" default. The result
+// is a hole whose barrel is copper on every layer but which the graph blocks on
+// one layer only, so traces on the other layers are routed straight through it.
+// Measured before this test existed, on an 8-layer board: 7 x
+// `clearance 0.059575mm below 0.070000mm between ? (pad, L0) and I2S0_SCLK
+// (trace, L0)` plus `-0.045000mm` rows on the far layer -- a negative gap, i.e.
+// copper inside the land.
+CT_TEST(kicad_wildcard_copper_fans_to_every_layer) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal) (2 \"In2.Cu\" signal)\n"
+        "          (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"A\")\n"
+        "  (gr_line (start 0 0) (end 40 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 0) (end 40 40) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 40) (end 0 40) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 40) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Test:Land\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (property \"Reference\" \"H1\" (at 0 0 0))\n"
+        "    (pad \"\" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2)\n"
+        "      (layers \"*.Cu\" \"*.Mask\"))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "wildcard.kicad_pcb");
+    CT_CHECK(ir.board.layers.size() == 4);
+    // Not a routing endpoint, but real copper that must survive.
+    CT_CHECK(ir.board.terminals.empty());
+    CT_CHECK(ir.board.mechanical_pads.size() == 4);
+    std::set<LayerId> seen;
+    for (const auto& t : ir.board.mechanical_pads) {
+        seen.insert(t.layer);
+        CT_CHECK(t.pad_w_nm == mm_to_nm(3.2));
+        CT_CHECK(t.hole_d_nm == mm_to_nm(3.2));
+    }
+    // One terminal per copper layer, i.e. the barrel is modelled everywhere.
+    CT_CHECK(seen.size() == 4);
+    CT_CHECK(seen.count(0) == 1);
+    CT_CHECK(seen.count(1) == 1);
+    CT_CHECK(seen.count(2) == 1);
+    CT_CHECK(seen.count(3) == 1);
+}
+
+// A netless pad whose layer set carries NO copper (a VQFN thermal-pad stencil
+// aperture declares `(layers "F.Paste")`) is not copper and must NOT become an
+// obstacle. Recording it made the verifier demand clearance from it and report a
+// short against every pad it legitimately sits on: measured on a real 4-layer
+// board, 77 phantom `clearance 0.000000mm below 0.120000mm between /GND (pad,
+// L0) and ? (pad, L0)` rows while KiCad's own DRC reported 0 on that file.
+CT_TEST(kicad_paste_only_aperture_is_not_copper) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal)\n"
+        "          (37 \"F.Paste\" user \"F.Paste\"))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"GND\")\n"
+        "  (footprint \"Test:Vqfn\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (property \"Reference\" \"U1\" (at 0 0 0))\n"
+        "    (pad \"9\" smd rect (at 0 0) (size 2.1 2.1) (layers \"F.Cu\")\n"
+        "      (net 1 \"GND\"))\n"
+        "    (pad \"\" smd roundrect (at -0.525 -0.525) (size 0.91 0.91)\n"
+        "      (layers \"F.Paste\") (roundrect_rratio 0.25))\n"
+        "    (pad \"\" smd roundrect (at 0.525 0.525) (size 0.91 0.91)\n"
+        "      (layers \"F.Paste\") (roundrect_rratio 0.25))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "paste.kicad_pcb");
+    // The real land is a routing endpoint; the two apertures are neither
+    // endpoints nor mechanical obstacles.
+    CT_CHECK(ir.board.terminals.size() == 1);
+    CT_CHECK(ir.board.terminals[0].pin == "9");
+    CT_CHECK(ir.board.mechanical_pads.empty());
+}
+
 int main() { return copperline::test::run_all_tests(); }
