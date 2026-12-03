@@ -14,7 +14,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, "bench", "torture")
-ROUTER = os.path.join(ROOT, "build", "router.exe")
+ROUTER = os.path.join(ROOT, "build", "router.exe" if os.name == "nt" else "router")
 
 BOARDS = ["torture-2l-narrow", "torture-4l-bga", "torture-6l-mixed",
           "torture-8l-dense", "torture-12l-grand"]
