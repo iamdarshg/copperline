@@ -150,6 +150,39 @@ double copper_occupancy_frac(const Board& board);
 // Small boards keep the legacy behaviour exactly.
 inline constexpr int kGuidanceDisableRemaining = 2048;
 
+// Board-scale DENSITY threshold (connection tasks per square millimetre).
+//
+// The backlog COUNT above is the wrong signal for a small dense board: an 8-layer
+// 42x42 mm HDI board carries 1384 tasks (0.785/mm^2) and a 770-task HDI board
+// sits at 0.437/mm^2, both far under 2048, so neither ever latched and both ran
+// the full CLOSURE budget. Measured on the 42x42 mm 8-layer board (issue #64
+// packet, 4 threads, 400 MB, 600 s): the phase ladder reaches 2048 bases / k=64
+// and spends 496 s of the budget in gb_edges_ms, routing 59 terminals; clamping
+// to 192/8 spends 205 s and routes 91 -- a smaller graph is both faster AND
+// better, exactly as the ESC sweep above found, it just never got the chance.
+//
+// The threshold is placed in the wide gap this job's boards actually show. Task
+// density by connection backlog over board area (mm^-2):
+//   42x42 8-layer packet 0.785 | 42x42 8-layer HDI 0.437 | 101.6 SDR 0.036
+//   105 devboard 0.025 | 140x100 drone 0.001
+// so 0.2 separates the two dense boards from the three sparse ones by more than
+// 2x on one side and 10x on the other. It keys on the INITIAL backlog only (the
+// caller latches once), because a draining backlog would otherwise flip the
+// policy back off exactly when the board is densest.
+inline constexpr double kBoardScaleTasksPerMm2 = 0.2;
+
+// True when a board's initial connection backlog is board-scale by DENSITY.
+// Deliberately separate from the count test above: density gates the GRAPH CLAMP
+// only, because that is the lever it was measured on. The coarse-to-fine
+// guidance policy stays keyed on the raw count, since its "the coarse grid is
+// congested too" argument was measured on 2458-task boards and does not
+// transfer to a small board with a moderate backlog.
+// `board_area_mm2` <= 0 disables the density arm (degenerate geometry).
+inline constexpr bool board_scale_dense(int task_count, double board_area_mm2) {
+    return board_area_mm2 > 0.0 &&
+           static_cast<double>(task_count) / board_area_mm2 >= kBoardScaleTasksPerMm2;
+}
+
 // Default board-scale graph clamp target. The clamp only ever LOWERS the
 // phase-escalated budget, so a board-scale run keeps this small graph instead
 // of escalating to DENSE 1024/32 and CLOSURE 2048/64 -- that escalation is what
@@ -164,6 +197,8 @@ inline constexpr int kGuidanceDisableRemaining = 2048;
 // used because the wall-clock deadline makes timeout-based runs
 // timing-dependent; the earlier 900s-timeout sweep was noise and pointed at
 // 384/16, which the deterministic sweep disproves.
+// Used by both board-scale triggers: the raw-count latch and the density arm
+// (see kBoardScaleTasksPerMm2).
 inline constexpr std::size_t kBoardScaleGraphBases = 192;
 inline constexpr int kBoardScaleGraphK = 8;
 
@@ -245,12 +280,14 @@ struct EffectiveSearchBudget {
 // highest (measured: guidance re-enabled for 4 CPU-hours on a board-scale
 // run, and graph sizes returned to full 2048/64). `remaining_count` is still
 // the input for backlog-adaptive batch width, which SHOULD drain.
+// `board_scale_dense` is the density judgment (see board_scale_dense); it gates
+// the GRAPH CLAMP only. Guidance stays keyed on `board_scale`.
 EffectiveSearchBudget effective_budget_for_phase(
     const BoardMaturityState& state, const AStarConfig& base_astar,
     const HierarchyConfig& base_hier, const MaturityCaps& caps,
     std::size_t memory_budget_bytes, std::size_t per_task_bytes,
     int threads_effective, double timeout_remaining_s, int remaining_count,
-    bool board_scale = false);
+    bool board_scale = false, bool board_scale_dense = false);
 
 // ---- Engine-facing options ----
 

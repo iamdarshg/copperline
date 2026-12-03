@@ -138,6 +138,73 @@ CT_TEST(maturity_board_scale_policy_is_latched_not_draining) {
     CT_CHECK(j["graph_k_nearest"].as_number() == static_cast<double>(kBoardScaleGraphK));
 }
 
+CT_TEST(maturity_density_arm_clamps_graph_without_touching_guidance) {
+    // A small dense HDI board carries a sub-2048 backlog, so the raw-count latch
+    // never fired and the run escalated to CLOSURE 2048/64 -- spending its whole
+    // budget in gb_edges_ms. Density is the signal that catches it. Measured on
+    // the 42x42 mm 8-layer issue #64 board (4 threads, 400 MB, 600 s):
+    // unclamped 2048/64 -> 59 connections with 496 s in edge construction;
+    // clamped 192/8 -> 91 connections with 205 s.
+    //
+    // The arm gates the GRAPH CLAMP ONLY. Guidance keeps the raw-count key
+    // because its "the coarse grid is congested too" argument was measured on
+    // 2458-task boards, and route_k collapses on the raw count too (the density
+    // measurement ran with the full portfolio). Pinning that separation is the
+    // point of this test: the two policies must not silently merge.
+    MaturityThresholds th;
+    BoardMaturityState st = update_maturity(easy_input(), th, nullptr, 0.10);
+    // route_k only differs from 1 in MID/DENSE, so the portfolio assertions need
+    // a dense state; OPEN is 1 for every policy and would make them vacuous.
+    BoardMaturityState dense = update_maturity(dense_input(), th, &st, 0.10);
+    MaturityCaps caps;
+    auto budget = [&](const BoardMaturityState& state, int remaining, bool count_scale,
+                      bool dense_arm) {
+        return effective_budget_for_phase(state, base_astar(), HierarchyConfig{}, caps,
+                                          kRouterMemoryBudgetBytes, kPerCandidateBytes,
+                                          16, -1.0, remaining, count_scale, dense_arm);
+    };
+
+    // Dense but under the count threshold: graph clamped, guidance untouched.
+    EffectiveSearchBudget d = budget(dense, 4096, false, true);
+    CT_CHECK(d.graph_max_bases == kBoardScaleGraphBases);
+    CT_CHECK(d.graph_k_nearest == kBoardScaleGraphK);
+    CT_CHECK(d.hier_enabled);  // NOT the count policy's business
+    CT_CHECK(d.route_k > 1);   // portfolio preserved
+
+    // The historical count latch still does both, exactly as before.
+    EffectiveSearchBudget c = budget(dense, 4096, true, false);
+    CT_CHECK(c.graph_max_bases == kBoardScaleGraphBases);
+    CT_CHECK(!c.hier_enabled);
+    CT_CHECK(c.route_k == 1);
+
+    // Neither arm: the legacy phase schedule, unchanged.
+    EffectiveSearchBudget n = budget(dense, 4096, false, false);
+    CT_CHECK(n.graph_max_bases > kBoardScaleGraphBases);
+    CT_CHECK(n.graph_k_nearest > kBoardScaleGraphK);
+    CT_CHECK(n.hier_enabled);
+    CT_CHECK(n.route_k > 1);
+}
+
+CT_TEST(maturity_board_scale_dense_classifier) {
+    // Task density by connection backlog over board area, for the boards this
+    // router is held to (tasks / mm^2):
+    //   42x42 8-layer issue #64 packet 0.785 | 42x42 8-layer HDI 0.437
+    //   101.6 SDR 0.036 | 105 devboard 0.025 | 140x100 drone 0.001
+    // 0.2 separates them by >2x on the dense side and >5x on the sparse side.
+    CT_CHECK(board_scale_dense(1384, 42.0 * 42.0));
+    CT_CHECK(board_scale_dense(770, 42.0 * 42.0));
+    CT_CHECK(!board_scale_dense(372, 101.6 * 101.6));
+    CT_CHECK(!board_scale_dense(278, 105.0 * 105.0));
+    CT_CHECK(!board_scale_dense(12, 140.0 * 100.0));
+    // Degenerate geometry disables the arm rather than dividing by zero.
+    CT_CHECK(!board_scale_dense(5000, 0.0));
+    CT_CHECK(!board_scale_dense(5000, -1.0));
+    CT_CHECK(!board_scale_dense(0, 42.0 * 42.0));
+    // Right at the threshold counts as dense (>=).
+    CT_CHECK(board_scale_dense(200, 1000.0));
+    CT_CHECK(!board_scale_dense(199, 1000.0));
+}
+
 CT_TEST(maturity_graph_phase_escalation_and_caps_unaffected_by_scale) {
     // The board-scale clamp only ever lowers and never changes the underlying
     // phase escalation or the explicit agent caps. Not-board-scale runs (small

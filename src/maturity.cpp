@@ -154,7 +154,7 @@ EffectiveSearchBudget effective_budget_for_phase(
     const HierarchyConfig& base_hier, const MaturityCaps& caps,
     std::size_t memory_budget_bytes, std::size_t per_task_bytes,
     int threads_effective, double timeout_remaining_s, int remaining_count,
-    bool board_scale) {
+    bool board_scale, bool board_scale_dense) {
     EffectiveSearchBudget b;
     int lvl = static_cast<int>(state.phase);  // 0..3, deterministic
 
@@ -337,18 +337,36 @@ EffectiveSearchBudget effective_budget_for_phase(
     // throughput for quality -- never correctness, because a miss still gets
     // the last-resort rebuild before "unreachable". Explicit caps were already
     // applied above, so this only ever lowers further.
-    if (board_scale_active) {
+    // Board-scale backlogs clamp the phase-escalated graph down (see
+    // kBoardScaleGraphBases). Two triggers, deliberately different:
+    //   * raw count (`board_scale`) -- the historical latch, kept for the
+    //     guidance policy above;
+    //   * density (`board_scale_dense`) -- a small dense HDI board can carry a
+    //     sub-2048 backlog while spending its whole budget in graph construction.
+    // Measured on the 42x42 mm 8-layer issue #64 board (4 threads, 400 MB, 600 s):
+    // the unclamped ladder reaches 2048/64 and spends 496 s in gb_edges_ms for 59
+    // connections; the 192/8 clamp spends 205 s for 91. Smaller is both faster
+    // and better here, and the clamp only ever LOWERS the phase budget, so a
+    // sparse board is bit-identical to before.
+    const bool graph_clamp_active =
+        (board_scale || board_scale_dense) && !caps.disable_board_scale_policy;
+    if (graph_clamp_active) {
         if (b.graph_max_bases > caps.board_scale_graph_bases)
             b.graph_max_bases = caps.board_scale_graph_bases;
         if (b.graph_k_nearest <= 0 || b.graph_k_nearest > caps.board_scale_graph_k)
             b.graph_k_nearest = caps.board_scale_graph_k;
-        // Board-scale throughput: the route-K portfolio (K alternative
-        // corridors on cloned graphs + future-obstruction scoring of every
-        // alternative) did not change the committed outcome on the ESC but
-        // roughly doubled the per-task cost -- measured identical connections
-        // (827 tasks / 1260 terminals at 60 epochs) in 787s vs 1462s, i.e.
-        // 0.862 -> 1.601 terminals/s. At this scale the single cheapest legal
-        // path is used instead.
+    }
+    // Board-scale throughput: the route-K portfolio (K alternative corridors on
+    // cloned graphs + future-obstruction scoring of every alternative) did not
+    // change the committed outcome on the ESC but roughly doubled the per-task
+    // cost -- measured identical connections (827 tasks / 1260 terminals at 60
+    // epochs) in 787s vs 1462s, i.e. 0.862 -> 1.601 terminals/s. At this scale
+    // the single cheapest legal path is used instead.
+    //
+    // Keyed on the raw COUNT only, not density: the density measurement above
+    // ran with the full portfolio (route_k 3), so collapsing it here would spend
+    // an unmeasured policy change on the back of a measured one.
+    if (board_scale_active) {
         b.route_k = 1;
     }
 

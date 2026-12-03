@@ -1176,17 +1176,27 @@ RouteReport RouterEngine::run() {
                                       static_cast<double>(in.total_tasks);
         return in;
     };
-    // Latched run-level judgment: is the INITIAL backlog board-scale? Computed
-    // once (first refresh_budget, when `remaining` is the full set) and held
-    // for the whole run so the board-scale policies cannot flip back on as the
-    // backlog drains -- see effective_budget_for_phase.
+    // Latched run-level judgments. `board_scale_run` (raw backlog count) gates the
+    // coarse-to-fine guidance policy; `board_scale_dense_run` (tasks per mm^2)
+    // gates the graph clamp. Both are computed ONCE from the INITIAL backlog and
+    // held for the whole run so the policies cannot flip back on as the backlog
+    // drains -- see effective_budget_for_phase.
     bool board_scale_run = false;
+    bool board_scale_dense_run = false;
     bool board_scale_latched = false;
     auto refresh_budget = [&](int stalled_epochs, int ripups, int rec_gens,
                               int log_epoch, bool is_rec, int gen) {
         if (!board_scale_latched) {
-            board_scale_run =
-                static_cast<int>(remaining.size()) >= kGuidanceDisableRemaining;
+            const int initial_backlog = static_cast<int>(remaining.size());
+            board_scale_run = initial_backlog >= kGuidanceDisableRemaining;
+            // Density needs the board's own extent; a degenerate board (either
+            // dimension 0) leaves the arm off rather than dividing by zero.
+            const double area_mm2 =
+                (board_.width_nm > 0 && board_.height_nm > 0)
+                    ? (static_cast<double>(board_.width_nm) / 1e6) *
+                          (static_cast<double>(board_.height_nm) / 1e6)
+                    : 0.0;
+            board_scale_dense_run = board_scale_dense(initial_backlog, area_mm2);
             board_scale_latched = true;
         }
         if (!options_.maturity.enabled) {
@@ -1216,7 +1226,7 @@ RouteReport RouterEngine::run() {
             options_.maturity.caps, options_.memory_budget_bytes,
             options_.per_task_bytes, effective_threads,
             maturity_timeout_remaining(), static_cast<int>(remaining.size()),
-            board_scale_run);
+            board_scale_run, board_scale_dense_run);
         have_budget = true;
         MaturityLogEntry e;
         e.epoch = log_epoch;
