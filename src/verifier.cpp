@@ -1186,6 +1186,22 @@ std::vector<Element> collect_elements(const Board& board) {
         e.term = &t;  // Issue #31: exact pad shape, not just the AABB.
         elems.push_back(e);
     }
+    // Issue #65 follow-up: netless pads are real copper. They take part in no
+    // connectivity (nothing to connect to) but they are exactly what a track or
+    // via can short against, and leaving them out is why DRC reported
+    // `Items shorting two nets (nets <empty> and VCC3V3_PMU)` while our own
+    // verifier said the board was clean. Net -1 keeps them out of every per-net
+    // grouping and DSU, so this is a clearance-only addition.
+    for (const auto& t : board.mechanical_pads) {
+        Element e;
+        e.kind = Element::Kind::kPad;
+        e.net = -1;
+        e.layer = t.layer;
+        e.rect = t.pad_rect();
+        e.term_id = t.id;
+        e.term = &t;
+        elems.push_back(e);
+    }
     for (const auto& t : board.traces) {
         Element e;
         e.kind = Element::Kind::kTrace;

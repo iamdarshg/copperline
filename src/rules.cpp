@@ -983,7 +983,27 @@ ClearanceResolution RuleResolver::clearanceResolution(NetId a, NetId b, LayerId 
     (void)ctx;
     const NetInfo* na = board_->find_net(a);
     const NetInfo* nb = board_->find_net(b);
-    if (!na || !nb) throw std::runtime_error("requiredClearance: unknown net");
+    // Issue #65 follow-up: a NETLESS pad is real copper on a real board (a
+    // mechanical/mounting land, or a pad KiCad shows as `<no net>`), and it is
+    // the party most likely to be shorted because nothing owns it. Throwing
+    // here is what kept such pads out of both the routing graph and the
+    // verifier, so the router happily routed a track through one and DRC then
+    // reported `Items shorting two nets (nets <empty> and VCC3V3_PMU)`.
+    //
+    // There is no net to look up, so there is no pair rule, no class pair and
+    // no voltage difference to apply: the board default is the only defensible
+    // answer, and it is exactly what the resolver would return for a net that
+    // carries no voltage and no class. Treat it that way instead of failing.
+    if (!na || !nb) {
+        // Netless-vs-netless is the same (absent) net: no clearance applies.
+        if (a == b) return ClearanceResolution{};
+        ClearanceResolution r;
+        r.candidate_nm = voltage_.default_nm();
+        r.candidate_source = "board_default";
+        r.value_nm = r.candidate_nm;
+        r.source = r.candidate_source;
+        return r;
+    }
     return voltage_.resolve(na->voltage_v, na->has_voltage, na->voltage_class, na->name,
                             nb->voltage_v, nb->has_voltage, nb->voltage_class, nb->name, na, nb);
 }

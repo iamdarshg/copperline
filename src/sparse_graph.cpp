@@ -456,6 +456,20 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         push_obstacle(t.pad_rect(), t.layer, clearance_to(t.net, t.layer) + half_w, t.net,
                       "pad", std::move(desc));
     }
+    // Issue #65 follow-up: netless pads are real copper (mounting lands, pads
+    // KiCad shows as `<no net>`) yet they were never obstacles, because
+    // `requiredClearance(net, -1)` threw for want of a NetInfo and the whole
+    // build failed or the pad was skipped. DRC caught the consequence: 6
+    // `shorting_items` on the issue #65 board, e.g. `Pad 4 [<no net>] of U601`
+    // vs `Via [VCC3V3_PMU]`. Nothing owns them, so no clearance table entry
+    // can exempt them: they are solid obstacles for every net at the board
+    // default clearance.
+    for (const auto& t : committed.mechanical_pads) {
+        std::string desc = "pad:net=<none>" +
+                           (t.component.empty() ? "" : ":" + t.component + "." + t.pin);
+        push_obstacle(t.pad_rect(), t.layer, clearance_to(-1, t.layer) + half_w, -1, "pad",
+                      std::move(desc));
+    }
     for (const auto& t : committed.traces) {
         if (t.net == net || t.net == exempt_net) continue;
         const NetInfo* on = committed.find_net(t.net);

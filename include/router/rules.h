@@ -400,6 +400,7 @@ class VoltageClearanceModel {
     VoltageClearanceModel();
 
     void set_default(Coord nm) { default_nm_ = nm; }
+    Coord default_nm() const { return default_nm_; }
     void set_table(std::vector<VoltageTableEntry> table);
     void add_class_pair(const std::string& a, const std::string& b, Coord clearance_nm);
     void add_net_pair(const std::string& a_net, const std::string& b_net, Coord clearance_nm);
