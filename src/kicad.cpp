@@ -400,10 +400,24 @@ class KicadImport {
         // not become a routing endpoint (that would change every solve), but it
         // must survive to the writer or the land pattern is unbuildable. Record
         // it into mechanical_pads instead of dropping it.
+        // A pad whose layer set carries NO copper (e.g. `(layers "F.Paste")`)
+        // is a stencil aperture, not copper. Recording it as mechanical would
+        // be wrong in the direction that matters: the verifier would demand
+        // clearance from it and report a short against every pad it sits over.
+        // Measured on drone-arm main, whose 4 VQFN thermal pads carry
+        // paste-only apertures directly on top of their /GND pad: 77 phantom
+        // `clearance 0.000000mm below 0.120000mm between /GND (pad, L0) and ?
+        // (pad, L0)` rows, while KiCad's own DRC reports 0 on the same file.
+        bool has_copper_layer = false;
+        for (const auto& l : p.layers) {
+            if (ends_with_ci(l, ".Cu")) { has_copper_layer = true; break; }
+        }
         bool mechanical = false;
         if (resolved < 0) {
-            if (!p.has_net || p.net == 0) {
+            if ((!p.has_net || p.net == 0) && has_copper_layer) {
                 mechanical = true;  // unconnected / mechanical / keep-out
+            } else if (!p.has_net || p.net == 0) {
+                return;  // paste/mask-only aperture: no copper, nothing to keep
             } else {
                 auto it = net_num_to_id_.find(p.net);
                 if (it != net_num_to_id_.end()) resolved = it->second;
