@@ -54,20 +54,72 @@ Write-Host ("output   {0}" -f $Output)
 Write-Host ("threads {0}  memory {1} MB  timeout {2} s  seed {3}" -f $Threads, $MemoryMb, $Timeout, $Seed)
 
 $cliArgs = @("route", $boardPath, "--json", "--no-board-echo",
-             "--threads", $Threads, "--seed", $Seed, "--timeout", $Timeout,
-             "--memory-budget-mb", $MemoryMb, "--time-stages",
+             "--threads", "$Threads", "--seed", "$Seed", "--timeout", "$Timeout",
+             "--memory-budget-mb", "$MemoryMb", "--time-stages",
              "--report", $Report, "--output", $Output)
 
-$p = Start-Process -FilePath $exe -ArgumentList $cliArgs -PassThru -NoNewWindow `
-       -RedirectStandardOutput ([IO.Path]::ChangeExtension($Output, ".stdout.txt")) `
-       -RedirectStandardError  ([IO.Path]::ChangeExtension($Output, ".stderr.txt"))
+# Issue #61: Start-Process -ArgumentList joins the array into ONE command-line
+# string, so a path containing a space ("C:\Users\Example User\board.kicad_pcb")
+# is split into several arguments by the child's parser. Quoting every path by
+# hand is easy to get wrong (embedded quotes, trailing backslashes), so drive the
+# child through ProcessStartInfo.ArgumentList where the runtime has it: that API
+# passes an argv vector and does the Windows quoting itself. Windows PowerShell
+# 5.1 lacks ArgumentList, so fall back to an explicit, tested quoter.
+$stdoutPath = [IO.Path]::ChangeExtension($Output, ".stdout.txt")
+$stderrPath = [IO.Path]::ChangeExtension($Output, ".stderr.txt")
+
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $exe
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.CreateNoWindow = $true
+
+$hasArgumentList = $null -ne $psi.PSObject.Properties['ArgumentList']
+if ($hasArgumentList) {
+  foreach ($a in $cliArgs) { $psi.ArgumentList.Add([string]$a) }
+} else {
+  # Windows command-line quoting rules (the ones CommandLineToArgvW implements):
+  # wrap in double quotes and backslash-escape any backslash that precedes a
+  # quote, plus the quotes themselves.
+  $quoted = foreach ($a in $cliArgs) {
+    $s = [string]$a
+    if ($s -notmatch '[\s"]') { $s; continue }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $slashes = 0
+    foreach ($ch in $s.ToCharArray()) {
+      if ($ch -eq '\') { $slashes++; continue }
+      if ($ch -eq '"') {
+        [void]$sb.Append('\' * (2 * $slashes + 1)).Append('"')
+        $slashes = 0
+        continue
+      }
+      if ($slashes -gt 0) { [void]$sb.Append('\' * $slashes); $slashes = 0 }
+      [void]$sb.Append($ch)
+    }
+    if ($slashes -gt 0) { [void]$sb.Append('\' * (2 * $slashes)) }
+    [void]$sb.Append('"')
+    $sb.ToString()
+  }
+  $psi.Arguments = ($quoted -join ' ')
+}
+
+$p = [System.Diagnostics.Process]::Start($psi)
 try { $p.PriorityClass = "BelowNormal" } catch { Write-Warning "could not lower priority: $_" }
+$pumpOut = $p.StandardOutput.ReadToEndAsync()
+$pumpErr = $p.StandardError.ReadToEndAsync()
 
 $peak = 0
 while (-not $p.HasExited) {
   try { $p.Refresh(); if ($p.WorkingSet64 -gt $peak) { $peak = $p.WorkingSet64 } } catch {}
   Start-Sleep -Milliseconds 500
 }
+$p.WaitForExit()
+[void]$pumpOut.Wait([TimeSpan]::FromSeconds(30))
+[void]$pumpErr.Wait([TimeSpan]::FromSeconds(30))
+[IO.File]::WriteAllText($stdoutPath, $pumpOut.Result)
+[IO.File]::WriteAllText($stderrPath, $pumpErr.Result)
 
 $peakMb = [math]::Round($peak / 1MB, 1)
 if (Test-Path -LiteralPath $Report) {

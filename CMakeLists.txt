@@ -83,6 +83,13 @@ if(PYTHON3_EXECUTABLE)
                    "${CMAKE_SOURCE_DIR}/tests/test_relief_research.py")
   set_tests_properties(test_relief_research PROPERTIES
                        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  # Issue #61: the launcher must hand the router one argument per path even when
+  # a path contains a space. Windows-only; the script prints SKIP elsewhere.
+  add_test(NAME test_route_launcher
+           COMMAND "${PYTHON3_EXECUTABLE}"
+                   "${CMAKE_SOURCE_DIR}/tests/test_route_launcher.py")
+  set_tests_properties(test_route_launcher PROPERTIES
+                       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 300)
   # Two gates over one routing pass (the second reuses the first's reports via
   # --cache): legality is the hard safety gate and is green; completion is the
   # open work and is red until every board in the manifest routes fully.
