@@ -1257,6 +1257,22 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
                 throw BoardError(InputKind::kRule, "clearance_mm must be >= 0");
             board.defaults.clearance_nm = mm_to_nm(v);
         }
+        // Issue #67: the two clearance inputs, recorded separately. A board
+        // that carries them keeps them through a JSON round trip; the effective
+        // clearance is the larger of the two (and clearance_mm above already
+        // holds that max when the importer computed it).
+        if (def->has("project_min_clearance_mm")) {
+            const double v = def->get_number("project_min_clearance_mm", 0.0);
+            if (v < 0)
+                throw BoardError(InputKind::kRule, "project_min_clearance_mm must be >= 0");
+            board.defaults.project_min_clearance_nm = mm_to_nm(v);
+        }
+        if (def->has("default_class_clearance_mm")) {
+            const double v = def->get_number("default_class_clearance_mm", 0.0);
+            if (v < 0)
+                throw BoardError(InputKind::kRule, "default_class_clearance_mm must be >= 0");
+            board.defaults.default_class_clearance_nm = mm_to_nm(v);
+        }
         // Hard DRC track-width floor. 0 means "unset" (fall back to
         // trace_width_mm), so it is accepted as-is rather than rejected.
         if (def->has("min_track_width_mm")) {
@@ -1575,6 +1591,14 @@ JsonValue board_to_json(const Board& board) {
         d["min_track_width_mm"] = nm_to_mm(board.defaults.min_track_width_nm);
         d["max_error_mm"] = nm_to_mm(board.defaults.max_error_nm);
         d["clearance_mm"] = nm_to_mm(board.defaults.clearance_nm);
+        // Issue #67: the two clearance INPUTS behind clearance_mm, kept distinct
+        // so a round-tripped board can still say which rule bound. Emitted only
+        // when the design actually declared one (0 = no floor from that input),
+        // so boards that never carried them serialize byte-identically.
+        if (board.defaults.project_min_clearance_nm > 0)
+            d["project_min_clearance_mm"] = nm_to_mm(board.defaults.project_min_clearance_nm);
+        if (board.defaults.default_class_clearance_nm > 0)
+            d["default_class_clearance_mm"] = nm_to_mm(board.defaults.default_class_clearance_nm);
         d["via_outer_mm"] = nm_to_mm(board.defaults.via_outer_nm);
         d["via_hole_mm"] = nm_to_mm(board.defaults.via_hole_nm);
         // Hole / via DRC floors imported from design_settings.rules. Emitted

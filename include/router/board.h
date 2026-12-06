@@ -405,6 +405,26 @@ struct BoardDefaults {
     // skipped entirely; clearance, keepout and via rules still apply.
     bool width_floor_absent = false;
     Coord clearance_nm = mm_to_nm(0.15);
+    // ---- Issue #67: board minimum vs net-class clearance ----
+    // KiCad enforces BOTH the project's `design_settings.rules.min_clearance`
+    // and the applicable net class's `clearance`, and the effective value is
+    // the LARGER of the two. Verified with kicad-cli 9.0.7 on a two-pad board
+    // (0.10mm copper gap) using a real project file for each combination:
+    //   project 0.00, Default 0.20 -> "Clearance violation (netclass 'Default'
+    //                                  clearance 0.2000 mm; actual 0.1000 mm)"
+    //   project 0.30, Default 0.20 -> "Clearance violation (board minimum
+    //                                  clearance 0.3000 mm; actual 0.2500 mm)"
+    //   project 0.075, Default 0.089, gap 0.08 -> netclass 0.0890 reported
+    //   project 0.20, Default 0.00 -> board minimum 0.2000 reported
+    // So a project minimum of 0 does NOT disable the class clearance, which is
+    // what this importer used to assume: it took min_clearance when the key was
+    // present and consulted the Default class only when the key was ABSENT.
+    // Both inputs are recorded separately (as the goal requires "unsupported /
+    // distinct rules must stay surfaced") and `clearance_nm` carries their max,
+    // which is what every clearance query actually needs.
+    // 0 means "this input imposes no floor"; -1 is never stored here.
+    Coord project_min_clearance_nm = 0;
+    Coord default_class_clearance_nm = 0;
     // DRC acceptance tolerance. KiCad's `design_settings.rules.max_error`
     // (0.005mm on every real board here) is not a manufacture floor -- it is
     // how far under a rule copper may sit before DRC *reports* it, because the

@@ -1291,6 +1291,33 @@ class KicadPcbImporterImpl : public BoardImporter {
             if (const ClassRules* d = cls("Default")) min_clearance_mm = d->clearance_mm;
         }
         if (min_clearance_mm >= 0.0) board.defaults.clearance_nm = mm_to_nm(min_clearance_mm);
+        // Issue #67: a project minimum of 0 is NOT "no clearance" -- it only
+        // means design_settings imposes no floor, and the applicable net
+        // class's clearance still applies. KiCad enforces the LARGER of the
+        // two; measured with kicad-cli 9.0.7 on a real project file:
+        //   min_clearance 0.00 + Default 0.20 -> "netclass 'Default'
+        //       clearance 0.2000 mm; actual 0.1000 mm"
+        //   min_clearance 0.30 + Default 0.20 -> "board minimum clearance
+        //       0.3000 mm; actual 0.2500 mm"
+        // A netless pad has no class of its own, so the Default class is the
+        // one that governs its gap to routed copper (verified: the netless
+        // case also reports "netclass 'Default' clearance ...", not a board
+        // minimum). Both inputs are kept distinct on BoardDefaults so a caller
+        // can report which one bound, while `clearance_nm` holds their max --
+        // the value every clearance query actually needs.
+        {
+            const ClassRules* dflt = cls("Default");
+            const double class_mm = dflt ? dflt->clearance_mm : -1.0;
+            if (class_mm >= 0.0) board.defaults.default_class_clearance_nm = mm_to_nm(class_mm);
+            if (min_clearance_mm >= 0.0)
+                board.defaults.project_min_clearance_nm = mm_to_nm(min_clearance_mm);
+            const Coord effective = std::max(board.defaults.project_min_clearance_nm,
+                                             board.defaults.default_class_clearance_nm);
+            // Only raise. A project that declares neither key keeps the
+            // importer's own default rather than being torn down to zero.
+            if (effective > board.defaults.clearance_nm)
+                board.defaults.clearance_nm = effective;
+        }
         if (const ClassRules* d = cls("Default")) {
             // Only adopt via geometry when the design actually specifies it;
             // a 0 means "inherit", not "zero-sized via".

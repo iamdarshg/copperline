@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "router/diffpair.h"
+#include "router/pad_geometry.h"
 #include "router/via_bundle.h"
 #include "router/simplify.h"
 
@@ -1767,6 +1768,24 @@ bool via_legal(const Via& vv, const LegalView& v, const RuleResolver& resolver,
             t.layer <= std::max(vv.top_layer, vv.bottom_layer);
         if (!span_hit) continue;
         if (!check_vs_net(t.net, t.pad_rect())) {
+            why = "clearance:pad";
+            return false;
+        }
+    }
+    // Issue #67: a NETLESS pad is real copper that no net owns, so there is no
+    // pair rule to exempt it -- the board default applies. It was absent from
+    // this commit check, so a via could be committed on top of a mounting land
+    // and only the final verifier would report it (the issue's synthetic board
+    // gained exactly that kind of new finding after a supposedly clean route).
+    // Shape-aware: the disc-vs-pad predicate uses the pad's real outline, not
+    // the box, because round/roundrect lands are the common case.
+    for (const auto& t : v.board.mechanical_pads) {
+        bool span_hit =
+            t.layer >= std::min(vv.top_layer, vv.bottom_layer) &&
+            t.layer <= std::max(vv.top_layer, vv.bottom_layer);
+        if (!span_hit) continue;
+        const Coord c = cc.get(-1, vv.top_layer);
+        if (!pad_via_clear(t, vv.pos, vv.outer_d_nm, c)) {
             why = "clearance:pad";
             return false;
         }

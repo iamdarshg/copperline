@@ -594,4 +594,69 @@ CT_TEST(escape_never_commits_illegal_copper_on_dense_bga) {
     CT_CHECK(rep.result_category != "HARD_RULE_VIOLATION");
 }
 
+// Issue #67: a netless copper pad is a hard obstacle DURING routing, not only
+// at final verification. Before the fix the router committed a trace straight
+// through it and the violation appeared for the first time in the verifier.
+CT_TEST(netless_pad_forces_a_detour_during_routing) {
+    Board b = open_board();
+    // A 1x1 mm netless pad sitting exactly on the SIG1 straight line at y=10,
+    // midway between its two terminals (2,10) and (18,10).
+    Terminal mech;
+    mech.id = -1;
+    mech.net = -1;  // netless: no net of its own, so no net class either
+    mech.pos = {mm_to_nm(10.0), mm_to_nm(10.0)};
+    mech.layer = 0;
+    mech.pad_w_nm = mm_to_nm(1.0);
+    mech.pad_h_nm = mm_to_nm(1.0);
+    mech.shape = PadShape::kRect;
+    mech.component = "NP1";
+    mech.pin = "1";
+    b.mechanical_pads.push_back(mech);
+
+    RuleResolver r = RuleResolver::defaults_for(b);
+    EngineOptions opt;
+    RouterEngine engine(std::move(b), std::move(r), opt);
+    const RouteReport rep = engine.run();
+
+    // The route must still complete -- the pad is an obstacle, not a wall.
+    CT_CHECK(rep.status == "COMPLETE");
+
+    // And nothing routed may overlap the pad. The pad spans 9.5..10.5 in both
+    // axes; with the 0.15 mm board default and a ~0.2 mm trace, every on-net
+    // segment must keep its centreline clear of that box by >= clearance.
+    const Board& out = engine.committed();
+    int sig1_segments = 0;
+    bool touched = false;
+    for (const auto& t : out.traces) {
+        if (t.net != 0) continue;  // SIG1 only
+        ++sig1_segments;
+        // Units: positions are converted to mm below, so the requirement must
+        // be in mm too (clearance_nm and width_nm are nanometres).
+        const double need = nm_to_mm(out.defaults.clearance_nm) +
+                            nm_to_mm(t.width_nm) / 2.0;
+        // Distance from the segment to the pad's copper box.
+        const double bx0 = 9.5, bx1 = 10.5, by0 = 9.5, by1 = 10.5;
+        const double ax = nm_to_mm(t.a.x), ay = nm_to_mm(t.a.y);
+        const double cx = nm_to_mm(t.b.x), cy = nm_to_mm(t.b.y);
+        // Sample the segment densely; a straight-through trace hits the box.
+        const int kN = 400;
+        for (int i = 0; i <= kN; ++i) {
+            const double u = static_cast<double>(i) / kN;
+            const double px = ax + (cx - ax) * u;
+            const double py = ay + (cy - ay) * u;
+            const double dx = std::max({bx0 - px, 0.0, px - bx1});
+            const double dy = std::max({by0 - py, 0.0, py - by1});
+            const double d = std::sqrt(dx * dx + dy * dy);
+            if (d < need - 1e-9) touched = true;
+        }
+    }
+    CT_CHECK(sig1_segments >= 1);
+    CT_CHECK(!touched);  // the defect: this was true before the fix
+
+    // The board has no other defect to report: the netless pad is honoured, so
+    // the verifier must come back clean.
+    RuleResolver proto = RuleResolver::defaults_for(out);
+    expect_clean(out, proto);
+}
+
 int main() { return copperline::test::run_all_tests(); }

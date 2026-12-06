@@ -13,7 +13,17 @@
 
 namespace copperline {
 
-enum class CopperKind { kTrace = 0, kPad = 1, kVia = 2, kKeepout = 3 };
+// Issue #67: kMechanicalPad is a netless pad -- real copper on a real board
+// with no net to own it, indexed separately so `index` resolves against
+// Board::mechanical_pads instead of Board::terminals. Appended rather than
+// reordered so existing values keep their meaning.
+enum class CopperKind {
+    kTrace = 0,
+    kPad = 1,
+    kVia = 2,
+    kKeepout = 3,
+    kMechanicalPad = 4
+};
 
 struct IndexedRect {
     Rect rect{};

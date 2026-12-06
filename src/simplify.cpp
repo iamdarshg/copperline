@@ -4,6 +4,8 @@
 #include <cmath>
 #include <map>
 
+#include "router/pad_geometry.h"
+
 namespace copperline {
 
 namespace {
@@ -124,6 +126,26 @@ bool SegLegalityCtx::segment_legal(const Segment& s, std::string* why) const {
                 return fail("clearance:pad");
         }
     }
+    // Issue #67: a NETLESS pad (net -1) is real copper with nothing to own it,
+    // and it was absent here -- so a simplified leg could be pulled straight
+    // through one and only the final verifier would notice. Same obstacle
+    // semantics as the sparse graph and the verifier already use; the board
+    // default is the clearance because there is no pair rule to look up.
+    // Shape-aware (`pad_seg_dist`) rather than bbox-only: these are often
+    // round/roundrect mounting lands, where the box corner over-reports by
+    // up to sqrt(2) and would reject legal detours.
+    for (const auto& t : board.mechanical_pads) {
+        if (t.layer != layer) continue;
+        Coord c = cc.get(-1, layer);
+        const Coord need = c + hw;
+        if (!s.bounds().expanded(need).intersects(t.pad_rect())) continue;
+        const double gap = pad_seg_dist(t, static_cast<double>(s.a.x),
+                                        static_cast<double>(s.a.y),
+                                        static_cast<double>(s.b.x),
+                                        static_cast<double>(s.b.y));
+        // 1 nm of slack for the double round trip, far below any grid.
+        if (gap + 1.0 < static_cast<double>(need)) return fail("clearance:pad");
+    }
     for (const auto& t : board.traces) {
         if (t.net == net || t.net == exempt_net || t.layer != layer) continue;
         Coord c = cc.get(t.net, layer);
@@ -207,6 +229,13 @@ std::vector<Point> simplify_visibility_corners(const Board& board,
     for (const auto& t : board.terminals) {
         if (t.net == net || t.layer != layer) continue;
         emit_expanded(t.pad_rect(), cc.get(t.net, layer) + hw, gid++);
+    }
+    // Issue #67: netless pads shape the visibility graph too. Without them the
+    // corner generator never offers a waypoint beside one, so a detour that
+    // would have cleared it is never even considered.
+    for (const auto& t : board.mechanical_pads) {
+        if (t.layer != layer) continue;
+        emit_expanded(t.pad_rect(), cc.get(-1, layer) + hw, gid++);
     }
     for (const auto& t : board.traces) {
         if (t.net == net || t.layer != layer) continue;

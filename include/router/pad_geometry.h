@@ -406,6 +406,19 @@ inline double pad_disc_dist(const Terminal& t, double cx, double cy, double disc
     return std::max(0.0, d - c.r - disc_d / 2.0);
 }
 
+// Issue #67: shape-aware "is a via's barrel far enough from this pad?".
+// `need` is the required edge-to-edge gap (clearance only; both radii are
+// already in pad_disc_dist). The 1 nm of slack matches every other pad
+// predicate here: the distance is a double round trip over integer-nm inputs,
+// so it can land a fraction below the exact value, and 1 nm is far under any
+// manufacturing grid.
+inline bool pad_via_clear(const Terminal& t, Point c, Coord disc_d_nm, Coord need) {
+    const double gap = pad_disc_dist(t, static_cast<double>(c.x),
+                                     static_cast<double>(c.y),
+                                     static_cast<double>(disc_d_nm));
+    return gap + 1.0 >= static_cast<double>(need);
+}
+
 // Edge-to-edge gap between two pads (0 when they touch or overlap).
 inline Coord pad_gap_nm(const Terminal& a, const Terminal& b) {
     using namespace padgeom_detail;

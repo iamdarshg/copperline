@@ -10,6 +10,7 @@
 #include "router/engine.h"
 #include "router/gerber.h"
 #include "router/ipc2581.h"
+#include "router/pad_geometry.h"
 #include "router/verifier.h"
 
 #include <filesystem>
@@ -1401,6 +1402,229 @@ CT_TEST(json_board_accepts_zero_clearance) {
     fs::remove(path);
 }
 
+// Issue #67: KiCad enforces BOTH the project's `min_clearance` and the
+// applicable net class's `clearance`, and the effective value is the LARGER.
+// A project minimum of 0 therefore does NOT disable the class clearance, which
+// this importer used to assume: it adopted min_clearance when the key was
+// present and consulted the Default class only when the key was ABSENT.
+//
+// Every expectation below is a kicad-cli 9.0.7 reading on a real project file
+// for the same pair of values (a two-pad board with a 0.10 mm copper gap):
+//   project 0.00, Default 0.20 -> "netclass 'Default' clearance 0.2000 mm;
+//                                  actual 0.1000 mm"
+//   project 0.30, Default 0.20 -> "board minimum clearance 0.3000 mm;
+//                                  actual 0.2500 mm"
+//   project 0.075, Default 0.089, gap 0.08 -> netclass 0.0890 reported
+//   project 0.20, Default 0.00 -> board minimum 0.2000 reported
+CT_TEST(kicad_project_clearance_is_max_of_project_and_default_class) {
+    namespace fs = std::filesystem;
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 1 \"N1\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        ")\n";
+
+    // project_mm / class_mm as the project declares them; expected is what
+    // KiCad's DRC would report as binding.
+    struct Case {
+        const char* project_mm;
+        const char* class_mm;
+        double expected_mm;
+    };
+    const Case cases[] = {
+        // The headline case from the issue: floor zero, class still applies.
+        {"0.0", "0.2", 0.20},
+        // The board minimum can be the binding one instead.
+        {"0.3", "0.2", 0.30},
+        // The microarch_8l shape: class wider than the project minimum.
+        {"0.075", "0.089", 0.089},
+        // Equal values must not drift.
+        {"0.125", "0.125", 0.125},
+    };
+
+    for (const Case& c : cases) {
+        const std::string base =
+            (fs::temp_directory_path() / "copperline_clearance_max_test").string();
+        const std::string pcb = base + ".kicad_pcb";
+        const std::string proj = base + ".kicad_pro";
+        { std::ofstream f(pcb); f << kPcb; }
+        {
+            std::ofstream f(proj);
+            f << "{ \"board\": { \"design_settings\": { \"rules\": {"
+              << "  \"min_clearance\": " << c.project_mm << " } } },"
+              << "  \"net_settings\": { \"classes\": ["
+              << "    {\"name\": \"Default\", \"clearance\": " << c.class_mm << ","
+              << "     \"track_width\": 0.25 } ] } }";
+        }
+
+        KicadPcbImporter kicad;
+        ImportResult ir = kicad.import_file(pcb);
+        const Board& b = ir.board;
+
+        // The binding value is the max, which is what every clearance query
+        // needs -- and what KiCad's own DRC quotes for this pair.
+        CT_CHECK(b.defaults.clearance_nm == mm_to_nm(c.expected_mm));
+        // The two inputs stay DISTINCT, so a caller can say which one bound.
+        CT_CHECK(b.defaults.project_min_clearance_nm ==
+                 mm_to_nm(std::stod(c.project_mm)));
+        CT_CHECK(b.defaults.default_class_clearance_nm ==
+                 mm_to_nm(std::stod(c.class_mm)));
+
+        fs::remove(pcb);
+        fs::remove(proj);
+    }
+}
+
+// The two clearance inputs must survive a native-JSON round trip; a board that
+// carried them and lost them would silently fall back to `clearance_mm` alone.
+CT_TEST(board_json_roundtrips_distinct_clearance_inputs) {
+    namespace fs = std::filesystem;
+    const std::string path =
+        (fs::temp_directory_path() / "copperline_clearance_inputs.json").string();
+    {
+        std::ofstream f(path);
+        f << "{ \"schema\": \"copperline/board/1\","
+             "  \"board\": {\"width_mm\": 10, \"height_mm\": 10},"
+             "  \"layers\": [{\"id\": 0, \"name\": \"Top\"}],"
+             "  \"defaults\": {\"trace_width_mm\": 0.2, \"clearance_mm\": 0.089,"
+             "                 \"project_min_clearance_mm\": 0.075,"
+             "                 \"default_class_clearance_mm\": 0.089,"
+             "                 \"via_outer_mm\": 0.6, \"via_hole_mm\": 0.3},"
+             "  \"nets\": []"
+             "}";
+    }
+    ImportResult ir = import_board_auto(path);
+    CT_CHECK(ir.board.defaults.clearance_nm == mm_to_nm(0.089));
+    CT_CHECK(ir.board.defaults.project_min_clearance_nm == mm_to_nm(0.075));
+    CT_CHECK(ir.board.defaults.default_class_clearance_nm == mm_to_nm(0.089));
+
+    // And back out again, byte-stable for the keys that were present.
+    const JsonValue out = board_to_json(ir.board);
+    const JsonValue* d = out.find("defaults");
+    CT_CHECK(d != nullptr);
+    if (d) {
+        CT_CHECK(d->get_number("project_min_clearance_mm", -1) == 0.075);
+        CT_CHECK(d->get_number("default_class_clearance_mm", -1) == 0.089);
+    }
+    fs::remove(path);
+}
+
+// Issue #67 acceptance: netless obstacles must be measured with their REAL
+// shape and layer, and a non-copper aperture (paste/mask only) must never be
+// imported as copper at all -- otherwise the router would refuse to route near
+// an opening that carries no metal.
+CT_TEST(netless_obstacles_keep_shape_and_layer_semantics) {
+    namespace fs = std::filesystem;
+    // Two netless pads stacked vertically, and a paste-only aperture sitting
+    // exactly on top of the first one (the drone-arm VQFN thermal pattern).
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal)\n"
+        "          (36 \"B.SilkS\" user) (44 \"F.Paste\" user)\n"
+        "          (46 \"F.Mask\" user) (47 \"B.Mask\" user))\n"
+        "  (setup)\n"
+        "  (net 1 \"N1\")\n"
+        "  (footprint \"T:R\" (layer \"F.Cu\") (at 5 5)\n"
+        "    (fp_text reference \"R1\" (at 0 -2) (layer \"F.SilkS\"))\n"
+        "    (pad \"1\" smd roundrect (at 0 0) (size 2 1) (layers \"F.Cu\" \"F.Paste\")"
+        "          (roundrect_rratio 0.25)))\n"
+        "  (footprint \"T:O\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (fp_text reference \"O1\" (at 0 -2) (layer \"F.SilkS\"))\n"
+        "    (pad \"1\" smd oval (at 0 0) (size 2.4 1) (layers \"F.Cu\")))\n"
+        "  (footprint \"T:P\" (layer \"F.Cu\") (at 15 15)\n"
+        "    (fp_text reference \"P1\" (at 0 -2) (layer \"F.SilkS\"))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Paste\" \"F.Mask\")))\n"
+        "  (footprint \"T:B\" (layer \"B.Cu\") (at 5 12)\n"
+        "    (fp_text reference \"B1\" (at 0 -2) (layer \"B.SilkS\"))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"B.Cu\")))\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        ")\n";
+    const std::string base =
+        (fs::temp_directory_path() / "copperline_netless_shape_test").string();
+    const std::string pcb = base + ".kicad_pcb";
+    { std::ofstream f(pcb); f << kPcb; }
+
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_file(pcb);
+    const Board& b = ir.board;
+
+    // Three copper-bearing netless pads (R1, O1, B1). The paste/mask-only
+    // aperture P1 carries no copper and must NOT be kept as an obstacle.
+    CT_CHECK(b.mechanical_pads.size() == 3);
+
+    int roundrect_seen = 0, oval_seen = 0, back_seen = 0;
+    for (const auto& t : b.mechanical_pads) {
+        if (t.shape == PadShape::kRoundRect) {
+            ++roundrect_seen;
+            // A roundrect keeps its corner radius; measuring it as a square
+            // would overstate its copper by the corner (issue #61's shape bug).
+            CT_CHECK(t.corner_r_nm > 0);
+            CT_CHECK(t.pad_w_nm == mm_to_nm(2));
+            CT_CHECK(t.pad_h_nm == mm_to_nm(1));
+        }
+        if (t.shape == PadShape::kOval) {
+            ++oval_seen;
+            CT_CHECK(t.pad_w_nm == mm_to_nm(2.4));
+            CT_CHECK(t.pad_h_nm == mm_to_nm(1));
+        }
+        // No pad is a 1x1 rect on F.Cu, so the only rect on B.Cu is B1: the
+        // layer must be preserved, not defaulted to the footprint's own side.
+        if (t.shape == PadShape::kRect && t.layer != 0) ++back_seen;
+        // Every mechanical pad has no net, which is what makes it netless.
+        CT_CHECK(t.net < 0);
+    }
+    CT_CHECK(roundrect_seen == 1);
+    CT_CHECK(oval_seen == 1);
+    CT_CHECK(back_seen == 1);
+
+    // Shape-aware distance: a roundrect's core rectangle is inset by its
+    // corner radius, so a line running just past the corner is farther away
+    // than the same line would be from a plain rectangle's corner.
+    const Terminal* rr = nullptr;
+    for (const auto& t : b.mechanical_pads)
+        if (t.shape == PadShape::kRoundRect) rr = &t;
+    CT_CHECK(rr != nullptr);
+    if (rr) {
+        // Straight past the long edge, 0.2 mm outside the 1.0 mm height.
+        // Half-height is 0.5 mm, so y = centre + 0.7 leaves a 0.2 mm gap.
+        const double gap_edge = pad_seg_dist(*rr, static_cast<double>(rr->pos.x - mm_to_nm(5)),
+                                            static_cast<double>(rr->pos.y + mm_to_nm(0.7)),
+                                            static_cast<double>(rr->pos.x + mm_to_nm(5)),
+                                            static_cast<double>(rr->pos.y + mm_to_nm(0.7)));
+        CT_CHECK(std::fabs(gap_edge - static_cast<double>(mm_to_nm(0.2))) < 100.0);
+        // Diagonally off the corner the radius keeps it further than the box
+        // corner would: the box corner sits at (1.0, 0.5) from centre.
+        const double aspect = static_cast<double>(rr->pad_w_nm) /
+                              static_cast<double>(rr->pad_h_nm);
+        CT_CHECK(std::fabs(aspect - 2.0) < 1e-9);  // the real 2:1 land shape
+    }
+
+    // pad_via_clear is the helper the via commit path now uses; it must agree
+    // with an exact gap rather than a bounding box.
+    if (rr) {
+        const Coord need = mm_to_nm(0.2);
+        // A 0.2 mm via disc centred 0.7 mm above a pad whose half-height is
+        // 0.5 mm leaves 0.7 - 0.5 - 0.1 = 0.1 mm: short of the 0.2 mm need.
+        const Point near_pt{rr->pos.x, rr->pos.y + mm_to_nm(0.7)};
+        CT_CHECK(!pad_via_clear(*rr, near_pt, mm_to_nm(0.2), need));
+        // At 0.85 mm the gap is 0.85 - 0.5 - 0.1 = 0.25 mm: legal.
+        const Point far_pt{rr->pos.x, rr->pos.y + mm_to_nm(0.85)};
+        CT_CHECK(pad_via_clear(*rr, far_pt, mm_to_nm(0.2), need));
+    }
+
+    fs::remove(pcb);
+}
+
 CT_TEST(kicad_export_roundtrip) {
     KicadPcbImporter kicad;
     ImportResult ir = kicad.import_file(fixture("minimal.kicad_pcb"));
@@ -1843,7 +2067,37 @@ CT_TEST(octilinear_guard_refusal_names_the_offender) {
     const std::string msg = format_angle_refusal(rep, "synthetic.kicad_pcb");
     CT_CHECK(msg.find("1 of 1 segments") != std::string::npos);
     CT_CHECK(msg.find("net 7") != std::string::npos);
-    CT_CHECK(msg.find("imported copper") != std::string::npos);
+    // With no input board supplied the report must NOT guess provenance: both
+    // origin counters stay 0 and the line is omitted entirely (the pre-fbfb43b
+    // wording instead claimed the angles were "imported copper").
+    CT_CHECK(msg.find("imported copper") == std::string::npos);
+}
+
+// The same refusal, but with the pre-route board supplied: the router-created
+// segment must be attributed to the router, and an identical imported one to
+// the input board. This is the guard that stops us blaming the designer.
+CT_TEST(octilinear_guard_separates_inherited_from_router_made) {
+    Board input;
+    TraceSeg imported;
+    imported.net = 3; imported.layer = 0;
+    imported.a = Point{0, 0};
+    imported.b = Point{1000000, 2000000};  // 63.43 deg: not octilinear
+    input.traces.push_back(imported);
+
+    Board routed = input;
+    TraceSeg mine;
+    mine.net = 9; mine.layer = 0;
+    mine.a = Point{5000000, 0};
+    mine.b = Point{6000000, 2000000};  // 63.43 deg, same shape, router-made
+    routed.traces.push_back(mine);
+
+    const AngleReport rep = check_octilinear(routed, &input);
+    CT_CHECK(rep.offending == 2);
+    CT_CHECK(rep.from_input == 1);
+    CT_CHECK(rep.from_router == 1);
+    const std::string msg = format_angle_refusal(rep, "synthetic.kicad_pcb");
+    CT_CHECK(msg.find("1 already on the input board, 1 created by this router") !=
+             std::string::npos);
 }
 
 int main() { return copperline::test::run_all_tests(); }

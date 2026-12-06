@@ -73,6 +73,12 @@ inline Board local_escape_board(const Board& work, const Rect& window) {
     for (const auto& t : work.terminals) {
         if (t.pad_rect().intersects(window)) local.terminals.push_back(t);
     }
+    // Issue #67: netless pads are copper inside the window too. Omitting them
+    // here meant the windowed search could not see the very obstacle the
+    // full-board check later rejects the candidate for.
+    for (const auto& t : work.mechanical_pads) {
+        if (t.pad_rect().intersects(window)) local.mechanical_pads.push_back(t);
+    }
     for (const auto& s : work.traces) {
         if (s.segment().bounds().expanded(s.width_nm).intersects(window))
             local.traces.push_back(s);
@@ -429,6 +435,24 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
                         ok = false;
                         break;
                     }
+                } else if (ir.kind == CopperKind::kMechanicalPad) {
+                    // Issue #67: a netless pad is foreign to every net and has
+                    // no class of its own, so the applicable clearance is the
+                    // board default (RuleResolver returns exactly that for a
+                    // missing net). Shape-aware, like the netted branch above.
+                    if (ir.index < 0 ||
+                        ir.index >= static_cast<int>(board.mechanical_pads.size()))
+                        continue;
+                    const Terminal& o =
+                        board.mechanical_pads[static_cast<std::size_t>(ir.index)];
+                    std::string cs;
+                    Coord c = resolver.requiredClearance(t->net, -1, t->layer, ctx, &cs);
+                    Coord need = c + half_w;
+                    if (seg_rect_dist2(seg, o.pad_rect()) < (__int128)need * need &&
+                        !pad_seg_clear(o, seg, need)) {
+                        ok = false;
+                        break;
+                    }
                 } else if (ir.kind == CopperKind::kKeepout) {
                     if (ir.index < 0 ||
                         ir.index >= static_cast<int>(board.keepouts.size()))
@@ -456,6 +480,20 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
                     break;
                 }
             }
+            // Issue #67: same netless-pad wall on the unindexed path, so the
+            // two search modes cannot disagree about what is legal.
+            if (ok)
+                for (const auto& o : board.mechanical_pads) {
+                    std::string cs;
+                    Coord c = resolver.requiredClearance(t->net, -1, t->layer, ctx, &cs);
+                    Coord need = c + half_w;
+                    __int128 d2 = seg_rect_dist2(seg, o.pad_rect());
+                    __int128 need2 = (__int128)need * need;
+                    if (d2 < need2 && !pad_seg_clear(o, seg, need)) {
+                        ok = false;
+                        break;
+                    }
+                }
             if (!ok) continue;
             for (const auto& ko : board.keepouts) {
                 if (!ko.keepout_blocks_trace()) continue;  // via/place-only keepout is not a wire wall
@@ -477,6 +515,9 @@ int via_site_count(const Board& board, const RuleResolver& resolver, const FineP
                    TermId terminal, const SpatialIndex* foreign) {
     const Terminal* t = board.find_terminal(terminal);
     if (!t) return 0;
+    // Issue #67: netless pads need the resolver for their clearance, which is
+    // the board default; this path has no per-plan context to inherit.
+    ElectricalContext ctx;
     ViaStyle style;
     LayerSpan full{board.layers.front().id, board.layers.back().id};
     if (!resolver.select_via(t->net, full, style)) return 0;
@@ -508,6 +549,21 @@ int via_site_count(const Board& board, const RuleResolver& resolver, const FineP
                         ok = false;
                         break;
                     }
+                } else if (ir.kind == CopperKind::kMechanicalPad) {
+                    // Issue #67: a netless pad is a via wall at the board
+                    // default clearance, exactly like a netted one is at its
+                    // pair clearance.
+                    if (ir.index < 0 ||
+                        ir.index >= static_cast<int>(board.mechanical_pads.size()))
+                        continue;
+                    const Terminal& o =
+                        board.mechanical_pads[static_cast<std::size_t>(ir.index)];
+                    std::string cs;
+                    Coord c = resolver.requiredClearance(t->net, -1, t->layer, ctx, &cs);
+                    if (!pad_via_clear(o, site, style.outer_nm, c)) {
+                        ok = false;
+                        break;
+                    }
                 } else if (ir.kind == CopperKind::kKeepout) {
                     if (ir.index < 0 ||
                         ir.index >= static_cast<int>(board.keepouts.size()))
@@ -528,6 +584,16 @@ int via_site_count(const Board& board, const RuleResolver& resolver, const FineP
                     break;
                 }
             }
+            // Issue #67: netless pads wall off a via site too.
+            if (ok)
+                for (const auto& o : board.mechanical_pads) {
+                    std::string cs;
+                    Coord c = resolver.requiredClearance(t->net, -1, t->layer, ctx, &cs);
+                    if (!pad_via_clear(o, site, style.outer_nm, c)) {
+                        ok = false;
+                        break;
+                    }
+                }
             if (!ok) continue;
             for (const auto& ko : board.keepouts) {
                 if (!ko.keepout_blocks_via()) continue;  // wire/place-only keepout is not a via wall
@@ -626,6 +692,17 @@ bool direct_seg_legal(const Board& work, const RuleResolver& resolver,
         if (o.net == net || o.layer != layer) continue;
         std::string cs;
         Coord need = resolver.requiredClearance(net, o.net, layer, ctx, &cs) + half_w;
+        if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need &&
+            !pad_seg_clear(o, s, need))
+            return false;
+    }
+    // Issue #67: netless copper is foreign to every net at the board default
+    // clearance; without this the direct-escape fast path could propose a leg
+    // straight through a mounting land.
+    for (const auto& o : work.mechanical_pads) {
+        if (o.layer != layer) continue;
+        std::string cs;
+        Coord need = resolver.requiredClearance(net, -1, layer, ctx, &cs) + half_w;
         if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need &&
             !pad_seg_clear(o, s, need))
             return false;
@@ -798,6 +875,16 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
                 !pad_seg_clear(o, s, need))
                 return false;
         }
+        // Issue #67: netless copper walls the escape candidate at the board
+        // default clearance.
+        for (const auto& o : work.mechanical_pads) {
+            if (o.layer != layer) continue;
+            std::string cs;
+            Coord need = resolver.requiredClearance(net, -1, layer, ctx, &cs) + half_w;
+            if (seg_rect_dist2(s, o.pad_rect()) < (__int128)need * need &&
+                !pad_seg_clear(o, s, need))
+                return false;
+        }
         for (const auto& o : work.traces) {
             if (o.net == net || o.layer != layer) continue;
             std::string cs;
@@ -847,6 +934,15 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
             std::string cs;
             if (rect_gap(via_rect, o.pad_rect()) <
                 resolver.requiredClearance(net, o.net, o.layer, ctx, &cs))
+                return false;
+        }
+        // Issue #67: netless pads are via walls too. Shape-aware, because the
+        // via barrel is a disc and the land is often round.
+        for (const auto& o : work.mechanical_pads) {
+            if (o.layer < lo || o.layer > hi) continue;
+            std::string cs;
+            if (!pad_via_clear(o, v.pos, v.outer_d_nm,
+                               resolver.requiredClearance(net, -1, o.layer, ctx, &cs)))
                 return false;
         }
         for (const auto& o : work.traces) {
@@ -1144,6 +1240,13 @@ EscapeResult EscapePlanner::plan(const Board& board, const RuleResolver& resolve
         const Terminal& t = board.terminals[i];
         pad_index.insert(
             {t.pad_rect(), t.net, t.layer, CopperKind::kPad, static_cast<int>(i)});
+    }
+    // Issue #67: netless pads belong in the foreign-copper index or the
+    // windowed escape search cannot see them at all.
+    for (std::size_t i = 0; i < board.mechanical_pads.size(); ++i) {
+        const Terminal& t = board.mechanical_pads[i];
+        pad_index.insert({t.pad_rect(), -1, t.layer, CopperKind::kMechanicalPad,
+                          static_cast<int>(i)});
     }
     for (std::size_t i = 0; i < board.keepouts.size(); ++i) {
         const Keepout& k = board.keepouts[i];
