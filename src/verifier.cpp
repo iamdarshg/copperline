@@ -8,6 +8,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <tuple>
 
 #include "router/diffpair.h"
 #include "router/pad_geometry.h"
@@ -1420,6 +1421,67 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
         }
     }
     clock_.phase("connectivity_union");
+    // A plated through-hole pad is ONE conductor in KiCad: its barrel plates
+    // copper on every layer, so a trace reaching any single layer reaches the
+    // pin. The importer fans one physical PTH pad into one Terminal per copper
+    // layer (src/kicad.cpp, `thru_hole` -> every `b.layers` id), and each copy
+    // carries its own layer, so the generic touch loop above can never unite
+    // them -- `elem_touch` requires layer overlap, and a pad lives on exactly
+    // one layer. Left alone that makes every through-hole pin a separate
+    // island per layer and inflates the open count far past anything KiCad
+    // reports (measured on drone-arm main: we said 236 unconnected, kicad-cli
+    // said 0; 236 rows over 98 distinct pads = 2.41 rows per pad, and J7.2
+    // alone appeared 4 times, once per copper layer).
+    //
+    // Identity of a barrel is (net, exact position, a real drill): two drilled
+    // same-net pads cannot occupy one point unless they are the same barrel.
+    // Netless pads are excluded -- they are clearance-only obstacles and never
+    // take part in connectivity.
+    //
+    // The same rule also covers a second, larger population: KiCad treats every
+    // pad that carries the SAME PIN NUMBER inside one footprint as a single
+    // electrical node, no copper required. Power packages do this constantly --
+    // on esc-power 72 pins fan out to 504 extra pad records, and all nine pads
+    // of e.g. Q5AL.9 are the one M5_PHA tab. Because those pads are SMD they
+    // have no drill, so the barrel key below never fired on them and we
+    // reported each tab pad as a separate open (esc-power: 427 rows where
+    // kicad-cli reports 47; 335 of the rows were repeats of 58 pin keys).
+    // Keying on (component, pin, net) unites both populations with the same
+    // identity KiCad uses, and deliberately does NOT unite two pads that share
+    // a position but belong to different pins.
+    //
+    // Netless pads stay out: they are clearance-only obstacles. Pads whose
+    // footprint reference or pin number is unknown fall back to the positional
+    // barrel key, so fanned through-holes still unite when the importer could
+    // not name them.
+    {
+        std::map<std::tuple<std::string, std::string, NetId>, int> pin_node;
+        std::map<std::tuple<NetId, Coord, Coord>, int> barrel;
+        for (std::size_t i = 0; i < elems.size(); ++i) {
+            const Element& e = elems[i];
+            if (e.kind != Element::Kind::kPad) continue;
+            if (!e.term) continue;
+            if (e.net < 0) continue;
+            if (!e.term->component.empty() && !e.term->pin.empty()) {
+                const auto key = std::make_tuple(e.term->component, e.term->pin, e.net);
+                auto it = pin_node.find(key);
+                if (it == pin_node.end()) {
+                    pin_node.emplace(key, static_cast<int>(i));
+                } else if (it->second != static_cast<int>(i)) {
+                    dsu.unite(it->second, static_cast<int>(i));
+                }
+                continue;
+            }
+            if (e.term->hole_d_nm <= 0) continue;
+            const auto key = std::make_tuple(e.net, e.term->pos.x, e.term->pos.y);
+            auto it = barrel.find(key);
+            if (it == barrel.end()) {
+                barrel.emplace(key, static_cast<int>(i));
+            } else if (it->second != static_cast<int>(i)) {
+                dsu.unite(it->second, static_cast<int>(i));
+            }
+        }
+    }
     // Issue #16: declared island stitching. Same-(net, island) pours are one
     // electrical network even with no geometric proximity (stitched through
     // other layers), so they unite directly instead of via spatial overlap.
@@ -1734,11 +1796,22 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             if (dsu.find(pad_elems[k]) != root) {
                 out.connected = false;
                 // Attribute to the disconnected pad's terminal.
+                //
+                // One row per PIN, not per terminal: a power tab is one
+                // electrical node spread over up to nine pad records, and each
+                // record is its own Terminal, so reporting per terminal turned
+                // one broken tab into nine rows (esc-power: 427 rows over 150
+                // distinct pins where kicad-cli reports 47). KiCad names the
+                // pin, not the pad record, so we do the same.
+                std::set<std::pair<std::string, std::string>> reported;
                 for (TermId tid : net.terminals) {
                     const Terminal* t = board.find_terminal(tid);
                     if (!t) continue;
+                    const auto pin_key = std::make_pair(t->component, t->pin);
+                    if (reported.count(pin_key) != 0) continue;
                     for (int ei : pad_elems) {
                         if (elems[ei].term_id == tid && dsu.find(ei) != root) {
+                            reported.insert(pin_key);
                             Unconnected u;
                             u.net = net.id;
                             u.net_name = net.name;
@@ -2196,6 +2269,207 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
         for (const auto& pr : pairs_sorted) {
             out.pairs.push_back(
                 verify_one_pair(board, pr, out.violations, traces_of, vias_of, terms_of));
+        }
+    }
+
+    clock_.phase("keepout2");
+    // ---- Hole / via floors (native DRC parity) ----
+    // KiCad validates four hole constraints this verifier never checked:
+    // `min_via_diameter`, `min_through_hole_diameter`, `min_via_annular_width`
+    // and `min_hole_to_hole`. All four were imported into BoardDefaults by
+    // apply_project_rules() and then read by nobody, so `router verify` printed
+    // "PASS: connected, legal" on geometry KiCad's own DRC rejects.
+    //
+    // Measured with kicad-cli 9.0.7 on synthetic fixtures before this block
+    // existed (board floor min_hole_to_hole 0.25, min_via_diameter 0.6,
+    // min_via_annular_width 0.1, min_through_hole_diameter 0.3):
+    //   * two same-net vias, 0.30 drills, centres 0.40 apart (hole gap 0.10)
+    //     -> we said legal; KiCad: "Drilled hole too close to other hole
+    //        (board setup constraints min 0.2495 mm; actual 0.1000 mm)".
+    //   * one via 0.50 outer / 0.40 drill (annular 0.050)
+    //     -> we said legal; KiCad: "Annular width (min 0.1000 mm; actual
+    //        0.0500 mm)" AND "Via diameter (min 0.6000 mm; actual 0.5000 mm)".
+    //
+    // Every check uses KiCad's own tolerance: `max_error` is how far under a
+    // rule geometry may sit before DRC reports it -- KiCad printed "min
+    // 0.2495 mm" for a 0.25 mm rule, i.e. floor - max_error. Applying the raw
+    // floor would invent violations from integer-nm rounding that KiCad
+    // accepts, which is the exact failure mode issue #62 documented.
+    //
+    // Deliberately NOT checked here (imported, still surfaced as import
+    // warnings): min_hole_clearance and min_copper_edge_clearance. Both need
+    // hole-vs-arbitrary-copper and copper-vs-outline geometry that this
+    // element model cannot express exactly yet (pad shapes are approximated by
+    // their bounding box for the hole query, which can only OVER-report), so
+    // claiming parity for them would be dishonest.
+    if (board.defaults.min_via_diameter_nm > 0 ||
+        board.defaults.min_through_hole_nm > 0 ||
+        board.defaults.min_via_annular_nm > 0 ||
+        board.defaults.min_hole_to_hole_nm > 0) {
+        struct Hole {
+            Point pos{};
+            Coord d = 0;
+            NetId net = -1;
+            bool is_via = false;
+            Coord outer = 0;
+            std::string what;  // "via" | "pad U1.4"
+        };
+        std::vector<Hole> holes;
+        holes.reserve(board.vias.size() + board.terminals.size() +
+                      board.mechanical_pads.size());
+        // The importer fans one physical PTH pad into one Terminal per copper
+        // layer (`*.Cu` / thru_hole), so the SAME hole appears up to N times at
+        // the same position. Without this dedupe every pad compared against
+        // itself and reported "pad J7.2 and pad J7.2 holes -1.7000mm apart"
+        // (measured: 24-54 self-pairs per pad on the dev board). Identity here
+        // is (position, drill): two distinct holes cannot occupy one point.
+        std::set<std::tuple<Coord, Coord, Coord>> seen_holes;
+        const Coord tol = board.defaults.max_error_nm;
+        auto short_by = [&](Coord actual, Coord floor) -> Coord {
+            const Coord need = floor - tol;
+            return need > actual ? need - actual : 0;
+        };
+        for (const auto& v : board.vias) {
+            if (v.hole_d_nm <= 0) continue;
+            Hole h;
+            h.pos = v.pos;
+            h.d = v.hole_d_nm;
+            h.net = v.net;
+            h.is_via = true;
+            h.outer = v.outer_d_nm;
+            h.what = "via";
+            holes.push_back(std::move(h));
+        }
+        for (const auto& t : board.terminals) {
+            if (t.hole_d_nm <= 0) continue;
+            if (!seen_holes.emplace(t.pos.x, t.pos.y, t.hole_d_nm).second) continue;
+            Hole h;
+            h.pos = t.pos;
+            h.d = t.hole_d_nm;
+            h.net = t.net;
+            h.what = "pad " + t.component + "." + t.pin;
+            holes.push_back(std::move(h));
+        }
+        for (const auto& t : board.mechanical_pads) {
+            if (t.hole_d_nm <= 0) continue;
+            if (!seen_holes.emplace(t.pos.x, t.pos.y, t.hole_d_nm).second) continue;
+            Hole h;
+            h.pos = t.pos;
+            h.d = t.hole_d_nm;
+            h.net = -1;
+            h.what = "pad " + t.component + "." + t.pin;
+            holes.push_back(std::move(h));
+        }
+
+        auto emit = [&](const char* type, const char* rule, std::string detail,
+                        Point at, LayerId layer, NetId na) {
+            Violation v;
+            v.type = type;
+            v.rule = rule;
+            v.net_a = na;
+            v.detail = std::move(detail);
+            v.x_mm = nm_to_mm(at.x);
+            v.y_mm = nm_to_mm(at.y);
+            v.layer = layer;
+            out.violations.push_back(std::move(v));
+        };
+        auto mm3 = [](double v) {
+            char b[32];
+            std::snprintf(b, sizeof b, "%.4f", v);
+            return std::string(b);
+        };
+
+        // ---- min_via_diameter / min_through_hole_diameter / annular ----
+        // Per-hole, independent of any neighbour.
+        if (board.defaults.min_via_diameter_nm > 0) {
+            for (const auto& h : holes) {
+                if (!h.is_via) continue;
+                const Coord s = short_by(h.outer, board.defaults.min_via_diameter_nm);
+                if (s <= 0) continue;
+                emit("via_diameter", "min_via_diameter",
+                     "via diameter " + mm3(nm_to_mm(h.outer)) +
+                         "mm below board floor " +
+                         mm3(nm_to_mm(board.defaults.min_via_diameter_nm)) +
+                         "mm (short " + mm3(nm_to_mm(s)) + "mm)",
+                     h.pos, 0, h.net);
+            }
+        }
+        if (board.defaults.min_through_hole_nm > 0) {
+            for (const auto& h : holes) {
+                const Coord s = short_by(h.d, board.defaults.min_through_hole_nm);
+                if (s <= 0) continue;
+                emit("drill_out_of_range", "min_through_hole_diameter",
+                     h.what + " hole " + mm3(nm_to_mm(h.d)) +
+                         "mm below board floor " +
+                         mm3(nm_to_mm(board.defaults.min_through_hole_nm)) +
+                         "mm (short " + mm3(nm_to_mm(s)) + "mm)",
+                     h.pos, 0, h.net);
+            }
+        }
+        if (board.defaults.min_via_annular_nm > 0) {
+            for (const auto& h : holes) {
+                if (!h.is_via) continue;
+                if (h.outer <= h.d) {
+                    emit("annular_width", "min_via_annular_width",
+                         "via barrel " + mm3(nm_to_mm(h.outer)) +
+                             "mm is not wider than its " + mm3(nm_to_mm(h.d)) +
+                             "mm hole (no annular ring)",
+                         h.pos, 0, h.net);
+                    continue;
+                }
+                const Coord annular = (h.outer - h.d) / 2;
+                const Coord s = short_by(annular, board.defaults.min_via_annular_nm);
+                if (s <= 0) continue;
+                emit("annular_width", "min_via_annular_width",
+                     "annular ring " + mm3(nm_to_mm(annular)) +
+                         "mm below board floor " +
+                         mm3(nm_to_mm(board.defaults.min_via_annular_nm)) +
+                         "mm (short " + mm3(nm_to_mm(s)) + "mm)",
+                     h.pos, 0, h.net);
+            }
+        }
+
+        // ---- min_hole_to_hole ----
+        // Edge-to-edge gap between two drilled holes. Sweep on x so this stays
+        // linear-ish on a 2,000-via board instead of a full n^2.
+        if (board.defaults.min_hole_to_hole_nm > 0 && holes.size() > 1) {
+            std::vector<int> order(holes.size());
+            for (std::size_t i = 0; i < order.size(); ++i)
+                order[i] = static_cast<int>(i);
+            std::sort(order.begin(), order.end(), [&](int a, int b) {
+                if (holes[a].pos.x != holes[b].pos.x) return holes[a].pos.x < holes[b].pos.x;
+                return holes[a].pos.y < holes[b].pos.y;
+            });
+            Coord max_d = 0;
+            for (const auto& h : holes) max_d = std::max(max_d, h.d);
+            // Two holes can only be too close if their centres are within
+            // (r_a + r_b + need); bound the reach with the largest radius and
+            // the raw floor.
+            const Coord reach =
+                max_d + board.defaults.min_hole_to_hole_nm + 1;
+            for (std::size_t oi = 0; oi < order.size(); ++oi) {
+                const Hole& a = holes[order[oi]];
+                for (std::size_t oj = oi + 1; oj < order.size(); ++oj) {
+                    const Hole& b = holes[order[oj]];
+                    const Coord dx = b.pos.x - a.pos.x;
+                    if (dx > reach) break;
+                    const Coord dy = b.pos.y - a.pos.y;
+                    const Coord centre2 = dx * dx + dy * dy;
+                    if (centre2 > reach * reach) continue;
+                    const Coord centre = static_cast<Coord>(
+                        std::sqrt(static_cast<long double>(centre2)));
+                    const Coord gap = centre - (a.d + b.d) / 2;
+                    const Coord s = short_by(gap, board.defaults.min_hole_to_hole_nm);
+                    if (s <= 0) continue;
+                    const Point mid{(a.pos.x + b.pos.x) / 2, (a.pos.y + b.pos.y) / 2};
+                    emit("hole_to_hole", "min_hole_to_hole",
+                         a.what + " and " + b.what + " holes " +
+                             mm3(nm_to_mm(gap)) + "mm apart, below board floor " +
+                             mm3(nm_to_mm(board.defaults.min_hole_to_hole_nm)) +
+                             "mm (short " + mm3(nm_to_mm(s)) + "mm)",
+                         mid, 0, a.net);
+                }
+            }
         }
     }
 

@@ -170,10 +170,37 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
         const Rect& plane_box = rect_of(pl);
         const PlaneIndex* pidx = idx_of(pl);
         if (is_trace(other)) {
-            if (!seg_of(other).bounds().intersects(plane_box)) return false;
-            if (pidx != nullptr)
-                return plane_index_seg_hits(*pidx, *poly, seg_of(other));
-            return plane_seg_hits_poly(seg_of(other), *poly);
+            // Issue #54 follow-up: a trace is copper of its full width, so a
+            // wide track whose CENTRELINE sits outside the pour can still have
+            // its copper overlapping it. Measuring the centreline alone calls
+            // that disconnected, and on esc-power a single 4 mm-wide bridging
+            // segment (net 4 M1_SNA, `(width 4)` at y=34.2) spans R1A.1 to the
+            // Q1AL power-tab and is exactly that shape -- KiCad reports the net
+            // connected, a centreline test reports two islands. Compare the
+            // squared centreline-to-polygon distance against the half width
+            // instead; a zero-width or widthless element degenerates to the old
+            // hit test, because need == 0 means "touching or inside".
+            // The cheap hit test answers the common case (centreline inside or
+            // crossing the pour), so keep it first and only pay for a distance
+            // query when it fails. Cost order matters here: this predicate runs
+            // per pair during island decomposition.
+            if (seg_of(other).bounds().intersects(plane_box)) {
+                const bool touches = pidx != nullptr
+                                         ? plane_index_seg_hits(*pidx, *poly, seg_of(other))
+                                         : plane_seg_hits_poly(seg_of(other), *poly);
+                if (touches) return true;
+            }
+            const Coord w = width_of(other);
+            const Coord half = w > 0 ? w / 2 : 0;
+            if (half <= 0) return false;
+            // The segment's copper box, not just its centreline box, is the
+            // exact prefilter: copper outside the pour's box cannot touch it.
+            if (!seg_of(other).bounds().expanded(half).intersects(plane_box))
+                return false;
+            const __int128 d2 = pidx != nullptr
+                                    ? plane_index_seg_dist2(*pidx, *poly, seg_of(other))
+                                    : plane_seg_poly_dist2(seg_of(other), *poly, &plane_box);
+            return d2 <= (__int128)half * half;
         }
         if (!rect_of(other).intersects(plane_box)) return false;
         if (pidx != nullptr) return plane_index_rect_hits(*pidx, *poly, rect_of(other));
@@ -203,8 +230,24 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
         }
         return seg_intersects_seg(seg_of(a), seg_of(b));
     }
-    if (a_trace) return seg_intersects_rect(seg_of(a), rect_of(b));
-    if (b_trace) return seg_intersects_rect(seg_of(b), rect_of(a));
+    // Same edge-distance rule for a trace against anything else. A wide track's
+    // copper reaches half its width either side of the centreline, so a
+    // centreline lying just outside a pad's box can still overlap it. Measured
+    // on esc-power: the 4 mm bridging segment on net 4 (M1_SNA) runs at y=34.2
+    // while R1A.1 spans y 34.5..36.3, so the centreline misses the pad by
+    // 0.30 mm -- but the copper covers it by 1.70 mm. KiCad reports the net
+    // connected; a centreline test reported two islands and called it open.
+    // The cheap hit test stays first (it answers the common case); the distance
+    // path is only reached when the centreline misses.
+    auto trace_reaches_rect = [&](const Segment& s, Coord w, const Rect& r) {
+        if (seg_intersects_rect(s, r)) return true;
+        const Coord half = w > 0 ? w / 2 : 0;
+        if (half <= 0) return false;
+        if (!s.bounds().expanded(half).intersects(r)) return false;
+        return (__int128)seg_rect_dist2(s, r) <= (__int128)half * half;
+    };
+    if (a_trace) return trace_reaches_rect(seg_of(a), width_of(a), rect_of(b));
+    if (b_trace) return trace_reaches_rect(seg_of(b), width_of(b), rect_of(a));
     return rect_of(a).intersects(rect_of(b));
 }
 

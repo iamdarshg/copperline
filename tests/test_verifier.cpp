@@ -443,3 +443,105 @@ CT_TEST(foreign_pour_is_an_obstacle_for_via_sites) {
         if (x.type == "clearance") clearance_hit = true;
     CT_CHECK(clearance_hit);
 }
+
+// Wide-track connectivity, trace against a pad. Measured on esc-power revc8: a
+// 4 mm-wide bridging segment on net 4 (M1_SNA) runs along y=34.2, while R1A.1
+// spans y 34.5..36.3. The centreline misses the pad by 0.30 mm, but the copper
+// covers it by 1.70 mm, so KiCad reports the net connected. A centreline-only
+// trace-vs-rect test reported two islands and called the net open.
+CT_TEST(wide_trace_copper_reaches_pad_off_its_centreline) {
+    ElectricalContext ctx;
+    test::reset_term_ids();
+    Board b = test::base_2layer();
+    b.nets.push_back(test::make_net(0, "/SIG"));
+
+    // Two pads: the left one is the wide track's landing pad, the right one is
+    // only reachable through the wide copper below it.
+    test::add_terminal(b, 0, 2.0, 10.0, 0, 0.25);
+    test::add_terminal(b, 0, 10.0, 10.0, 0, 0.25);
+
+    // A 4 mm-wide segment whose centreline sits 1.5 mm below both pads: its
+    // copper reaches 2 mm up, so it overlaps them. Centreline alone misses.
+    const Coord wide = mm_to_nm(4.0);
+    b.traces.push_back({0, 0, {mm_to_nm(2.0), mm_to_nm(8.5)},
+                        {mm_to_nm(10.0), mm_to_nm(8.5)}, wide});
+
+    RuleResolver r = RuleResolver::defaults_for(b);
+    BoardVerifier v;
+    VerifyResult vr = v.verify(b, r, ctx);
+
+    // The wide copper joins both pads: one island, so no cross-island row.
+    for (const auto& n : vr.island_nets) CT_CHECK(n.net != 0);
+
+    // Control: shrink the same segment to 0.25 mm and the pads are genuinely
+    // apart, so the net must report a break. This keeps the test honest -- it
+    // proves the pass above came from the width, not from the topology.
+    Board narrow = test::base_2layer();
+    narrow.nets.push_back(test::make_net(0, "/SIG"));
+    test::add_terminal(narrow, 0, 2.0, 10.0, 0, 0.25);
+    test::add_terminal(narrow, 0, 10.0, 10.0, 0, 0.25);
+    narrow.traces.push_back({0, 0, {mm_to_nm(2.0), mm_to_nm(8.5)},
+                             {mm_to_nm(10.0), mm_to_nm(8.5)}, mm_to_nm(0.25)});
+    RuleResolver rn = RuleResolver::defaults_for(narrow);
+    VerifyResult vn = v.verify(narrow, rn, ctx);
+    bool broken = false;
+    for (const auto& n : vn.island_nets)
+        if (n.net == 0 && n.island_count >= 2) broken = true;
+    CT_CHECK(broken);
+}
+
+// Wide-track connectivity, trace against a pour. A 4 mm-wide segment whose
+// centreline lies outside a pour's outline still has copper inside it, so the
+// net is connected to the plane. Same esc-power shape as the pad case above,
+// but the plane path had its own centreline-only hit test.
+CT_TEST(wide_trace_copper_reaches_pour_off_its_centreline) {
+    ElectricalContext ctx;
+    test::reset_term_ids();
+    Board b = test::base_2layer();
+    b.nets.push_back(test::make_net(0, "/GND"));
+    b.defaults.clearance_nm = mm_to_nm(0.2);
+
+    // Pour covering y >= 12 mm only. The track's centreline stays below it.
+    PlaneZone z;
+    z.id = 0;
+    z.net = 0;
+    z.layer = 0;
+    z.poly = {{mm_to_nm(0.0), mm_to_nm(12.0)},
+              {mm_to_nm(20.0), mm_to_nm(12.0)},
+              {mm_to_nm(20.0), mm_to_nm(20.0)},
+              {mm_to_nm(0.0), mm_to_nm(20.0)}};
+    b.planes.push_back(z);
+
+    // Two pads, joined ONLY through the wide copper and the pour: pad A sits
+    // below the pour and is reached by the track's upper copper; pad B sits
+    // inside the pour. If the width is honoured the net is one island.
+    test::add_terminal(b, 0, 5.0, 10.0, 0, 0.25);
+    test::add_terminal(b, 0, 15.0, 16.0, 0, 0.25);
+    b.traces.push_back({0, 0, {mm_to_nm(2.0), mm_to_nm(10.5)},
+                        {mm_to_nm(8.0), mm_to_nm(10.5)}, mm_to_nm(4.0)});
+
+    RuleResolver r = RuleResolver::defaults_for(b);
+    BoardVerifier v;
+    VerifyResult vr = v.verify(b, r, ctx);
+
+    // Copper from 8.5 to 12.5 mm bridges pad A to the pour's edge at 12 mm.
+    for (const auto& n : vr.island_nets) CT_CHECK(n.net != 0);
+
+    // Control: the same geometry at 0.25 mm leaves a real gap between pad A's
+    // side and the pour, so the net must report two islands. This keeps the
+    // test honest -- it proves the pass above came from the width alone.
+    Board narrow = test::base_2layer();
+    narrow.nets.push_back(test::make_net(0, "/GND"));
+    narrow.defaults.clearance_nm = mm_to_nm(0.2);
+    narrow.planes.push_back(z);
+    test::add_terminal(narrow, 0, 5.0, 10.0, 0, 0.25);
+    test::add_terminal(narrow, 0, 15.0, 16.0, 0, 0.25);
+    narrow.traces.push_back({0, 0, {mm_to_nm(2.0), mm_to_nm(10.5)},
+                             {mm_to_nm(8.0), mm_to_nm(10.5)}, mm_to_nm(0.25)});
+    RuleResolver rn = RuleResolver::defaults_for(narrow);
+    VerifyResult vn = v.verify(narrow, rn, ctx);
+    bool broken = false;
+    for (const auto& n : vn.island_nets)
+        if (n.net == 0 && n.island_count >= 2) broken = true;
+    CT_CHECK(broken);
+}
