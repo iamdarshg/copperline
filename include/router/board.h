@@ -419,6 +419,34 @@ struct BoardDefaults {
     Coord max_error_nm = 0;
     Coord via_outer_nm = mm_to_nm(0.6);
     Coord via_hole_nm = mm_to_nm(0.3);
+    // ---- Hole / via floors from design_settings.rules (issue: via parity) ----
+    // KiCad validates five hole and via constraints that this importer used to
+    // drop on the floor entirely: `min_through_hole_diameter`,
+    // `min_via_diameter`, `min_via_annular_width`, `min_hole_clearance` and
+    // `min_hole_to_hole`. None of those five keys was read anywhere in src/,
+    // so a router-emitted via could be narrower than the board's own declared
+    // PTH floor and only KiCad's DRC would ever notice.
+    //
+    // Enforcement policy (deliberately conservative):
+    //   * `min_through_hole_nm` and `min_via_diameter_nm` are raised-into by
+    //     clamping `via_hole_nm`/`via_outer_nm` UP. Both are unconditional
+    //     floors, so honouring them can never make copper illegal.
+    //   * `min_via_annular_nm` is NOT clamped. A `.kicad_dru` legitimately
+    //     overrides it with `(constraint annular_width (min ...))` (the
+    //     microarch board relaxes 0.100mm to 0.050mm that way), and this
+    //     importer does not evaluate .kicad_dru conditions, so silently
+    //     widening every via would override a designer's explicit choice.
+    //     It is surfaced as a warning instead.
+    //   * hole-to-hole / hole-clearance / copper-edge floors are surfaced as
+    //     warnings: they constrain PLACEMENT, which the router does not yet
+    //     check, so they must be reported rather than assumed satisfied.
+    // 0 means "the design declares no such floor".
+    Coord min_through_hole_nm = 0;
+    Coord min_via_diameter_nm = 0;
+    Coord min_via_annular_nm = 0;
+    Coord min_hole_clearance_nm = 0;
+    Coord min_hole_to_hole_nm = 0;
+    Coord min_copper_edge_clearance_nm = 0;
     double default_current_a = 0.5;  // used only when a net has no current data
     double default_voltage_v = 0.0;
     // Ampacity metadata (issue #7): board-level copper weight and allowed

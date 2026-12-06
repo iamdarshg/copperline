@@ -1135,7 +1135,7 @@ class KicadPcbImporterImpl : public BoardImporter {
         // file. KiCad demos with min_clearance 0 are not violated by 0.14mm
         // pad gaps; applying our 0.15mm default would report phantom DRC
         // errors on every one of them.
-        apply_project_rules(path, r.board);
+        apply_project_rules(path, r.board, r.warnings);
         return r;
     }
 
@@ -1171,7 +1171,8 @@ class KicadPcbImporterImpl : public BoardImporter {
     // only when the class is actually narrower than the board default, so a
     // "Power" class at 0.3mm does not retroactively invalidate a thin signal
     // trace on a DIFFERENT net.
-    static void apply_project_rules(const std::string& board_path, Board& board) {
+    static void apply_project_rules(const std::string& board_path, Board& board,
+                                    std::vector<std::string>& warnings) {
         const std::size_t dot = board_path.find_last_of('.');
         if (dot == std::string::npos) return;
         const std::string proj = board_path.substr(0, dot) + ".kicad_pro";
@@ -1192,11 +1193,23 @@ class KicadPcbImporterImpl : public BoardImporter {
         // ---- (1) and (2): the hard DRC constraints. ----
         double hard_min_width_mm = -1.0;
         double min_clearance_mm = -1.0;
+        double min_through_hole_mm = -1.0;
+        double min_via_dia_mm = -1.0;
+        double min_via_annular_mm = -1.0;
+        double min_hole_clearance_mm = -1.0;
+        double min_hole_to_hole_mm = -1.0;
+        double min_copper_edge_mm = -1.0;
         if (const JsonValue* b = j.find("board")) {
             if (const JsonValue* ds = b->find("design_settings")) {
                 if (const JsonValue* rules = ds->find("rules")) {
                     hard_min_width_mm = rules->get_number("min_track_width", -1.0);
                     min_clearance_mm = rules->get_number("min_clearance", -1.0);
+                    min_through_hole_mm = rules->get_number("min_through_hole_diameter", -1.0);
+                    min_via_dia_mm = rules->get_number("min_via_diameter", -1.0);
+                    min_via_annular_mm = rules->get_number("min_via_annular_width", -1.0);
+                    min_hole_clearance_mm = rules->get_number("min_hole_clearance", -1.0);
+                    min_hole_to_hole_mm = rules->get_number("min_hole_to_hole", -1.0);
+                    min_copper_edge_mm = rules->get_number("min_copper_edge_clearance", -1.0);
                 }
             }
         }
@@ -1289,6 +1302,73 @@ class KicadPcbImporterImpl : public BoardImporter {
             // consume corridor space (and looks wrong on the board).
             if (board.defaults.width_floor_absent && d->track_width_mm > 0.0)
                 board.defaults.trace_width_nm = mm_to_nm(d->track_width_mm);
+        }
+
+        // ---- Hole / via floors (DRC parity) ----
+        // KiCad validates five hole constraints that were previously dropped
+        // here entirely (`min_through_hole_diameter`, `min_via_diameter`,
+        // `min_via_annular_width`, `min_hole_clearance`, `min_hole_to_hole`);
+        // none of those keys was read anywhere in src/, so an emitted via could
+        // sit below the board's own PTH floor and only KiCad's DRC would say
+        // so. Verified with kicad-cli 9.0.7: a 0.200/0.100 via against a
+        // min_via_annular_width of 0.100 reports
+        //   "Annular width (board setup constraints min annular width 0.1000 mm;
+        //    actual 0.0500 mm)".
+        //
+        // Two of the five are unconditional floors, so honouring them can never
+        // make copper illegal and they are clamped UP (never down):
+        //   * min_through_hole_diameter -> via_hole_nm
+        //   * min_via_diameter          -> via_outer_nm
+        // A class value already above the floor is never shrunk.
+        //
+        // The annular floor is deliberately NOT clamped: a `.kicad_dru` can
+        // override it with `(constraint annular_width (min ...))` -- the
+        // microarch board relaxes 0.100 mm to 0.050 mm exactly that way, and
+        // this importer does not evaluate .kicad_dru conditions. Silently
+        // widening every via would override a designer's explicit choice, so
+        // the floor is recorded and surfaced instead.
+        //
+        // The remaining floors constrain PLACEMENT, which the router does not
+        // check at all. Per the project goal ("unsupported rules must be
+        // surfaced and fail safely") they are recorded AND warned about, so a
+        // caller can never mistake silence for compliance.
+        if (min_through_hole_mm > 0.0) {
+            board.defaults.min_through_hole_nm = mm_to_nm(min_through_hole_mm);
+            if (board.defaults.via_hole_nm < board.defaults.min_through_hole_nm)
+                board.defaults.via_hole_nm = board.defaults.min_through_hole_nm;
+        }
+        if (min_via_dia_mm > 0.0) {
+            board.defaults.min_via_diameter_nm = mm_to_nm(min_via_dia_mm);
+            if (board.defaults.via_outer_nm < board.defaults.min_via_diameter_nm)
+                board.defaults.via_outer_nm = board.defaults.min_via_diameter_nm;
+        }
+        // A floor can never exceed the barrel it surrounds; keep the pairing
+        // sane if a project declares a drill wider than its own via diameter.
+        if (board.defaults.via_outer_nm < board.defaults.via_hole_nm)
+            board.defaults.via_outer_nm = board.defaults.via_hole_nm;
+
+        auto mm_warn = [&](const char* key, double v) {
+            std::ostringstream w;
+            w << "project rule " << key << " = " << v
+              << "mm is not enforced by the router (placement check unavailable);"
+                 " verify it in KiCad DRC before trusting a clean verdict";
+            warnings.push_back(w.str());
+        };
+        if (min_via_annular_mm > 0.0) {
+            board.defaults.min_via_annular_nm = mm_to_nm(min_via_annular_mm);
+            mm_warn("min_via_annular_width", min_via_annular_mm);
+        }
+        if (min_hole_clearance_mm > 0.0) {
+            board.defaults.min_hole_clearance_nm = mm_to_nm(min_hole_clearance_mm);
+            mm_warn("min_hole_clearance", min_hole_clearance_mm);
+        }
+        if (min_hole_to_hole_mm > 0.0) {
+            board.defaults.min_hole_to_hole_nm = mm_to_nm(min_hole_to_hole_mm);
+            mm_warn("min_hole_to_hole", min_hole_to_hole_mm);
+        }
+        if (min_copper_edge_mm > 0.0) {
+            board.defaults.min_copper_edge_clearance_nm = mm_to_nm(min_copper_edge_mm);
+            mm_warn("min_copper_edge_clearance", min_copper_edge_mm);
         }
 
         if (patterns.empty()) return;

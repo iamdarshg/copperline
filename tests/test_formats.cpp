@@ -1220,6 +1220,159 @@ CT_TEST(kicad9_project_net_classes_and_hard_floors) {
     fs::remove(proj);
 }
 
+// NASA/native DRC parity for HOLE and VIA floors (issue: via parity).
+//
+// KiCad validates min_through_hole_diameter, min_via_diameter,
+// min_via_annular_width, min_hole_clearance and min_hole_to_hole. None of the
+// five was read anywhere in src/, so the router could emit a via whose drill is
+// below the board's own declared PTH floor and only KiBot/KiCad DRC would ever
+// report it. Measured on the 8-layer microarch artifact: 1,561 emitted vias at
+// size 0.200 / drill 0.100 (annular 0.050) against a board declaring
+// min_via_annular_width 0.100. KiCad reports 199 annular_width violations for
+// exactly that geometry (verified with kicad-cli 9.0.7 on a synthetic fixture
+// and on the routed board with the relaxing .kicad_dru rule removed).
+//
+// Two of the five floors are unconditional and must be CLAMPED UP:
+//   * min_through_hole_diameter -> via_hole_nm must not be smaller
+//   * min_via_diameter         -> via_outer_nm must not be smaller
+// The annular floor is NOT clamped (a .kicad_dru may legitimately relax it),
+// and the two placement floors are surfaced as warnings instead.
+CT_TEST(kicad_project_hole_and_via_floors_are_adopted) {
+    namespace fs = std::filesystem;
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 1 \"N1\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        ")\n";
+    // The Default class asks for a 0.200mm drill, but the board's own PTH floor
+    // is 0.300mm and its via diameter floor is 0.600mm -- both must win, since
+    // an unconditional floor below which the design is unmakable.
+    static const char* kProj =
+        "{ \"board\": { \"design_settings\": { \"rules\": {"
+        "  \"min_through_hole_diameter\": 0.3,"
+        "  \"min_via_diameter\": 0.6,"
+        "  \"min_via_annular_width\": 0.15,"
+        "  \"min_hole_clearance\": 0.25,"
+        "  \"min_hole_to_hole\": 0.5,"
+        "  \"min_copper_edge_clearance\": 0.4,"
+        "  \"min_track_width\": 0.1, \"min_clearance\": 0.1 } } },"
+        "  \"net_settings\": { \"classes\": ["
+        "    {\"name\": \"Default\", \"clearance\": 0.1, \"track_width\": 0.15,"
+        "     \"via_diameter\": 0.45, \"via_drill\": 0.2 } ] } }";
+    const std::string base =
+        (fs::temp_directory_path() / "copperline_via_floor_test").string();
+    const std::string pcb = base + ".kicad_pcb";
+    const std::string proj = base + ".kicad_pro";
+    { std::ofstream f(pcb); f << kPcb; }
+    { std::ofstream f(proj); f << kProj; }
+
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_file(pcb);
+    const Board& b = ir.board;
+
+    // Every floor is recorded on the board.
+    CT_CHECK(b.defaults.min_through_hole_nm == mm_to_nm(0.3));
+    CT_CHECK(b.defaults.min_via_diameter_nm == mm_to_nm(0.6));
+    CT_CHECK(b.defaults.min_via_annular_nm == mm_to_nm(0.15));
+    CT_CHECK(b.defaults.min_hole_clearance_nm == mm_to_nm(0.25));
+    CT_CHECK(b.defaults.min_hole_to_hole_nm == mm_to_nm(0.5));
+    CT_CHECK(b.defaults.min_copper_edge_clearance_nm == mm_to_nm(0.4));
+
+    // The class asked for 0.45/0.2 but the board floors are 0.6/0.3, so the
+    // adopted via geometry is clamped UP to the floors -- never down.
+    CT_CHECK(b.defaults.via_hole_nm == mm_to_nm(0.3));
+    CT_CHECK(b.defaults.via_outer_nm == mm_to_nm(0.6));
+
+    // Clamping never makes a via illegal: the resulting annulus is still at
+    // least the declared floor here (0.15), so nothing is contradicted.
+    const Coord ann = (b.defaults.via_outer_nm - b.defaults.via_hole_nm) / 2;
+    CT_CHECK(ann >= b.defaults.min_via_annular_nm);
+
+    // The placement floors the router does not check must be SURFACED, per the
+    // goal's "unsupported rules must be surfaced and fail safely".
+    bool said_hole_to_hole = false, said_hole_clearance = false, said_edge = false,
+         said_annular = false;
+    for (const auto& w : ir.warnings) {
+        if (w.find("min_hole_to_hole") != std::string::npos) said_hole_to_hole = true;
+        if (w.find("min_hole_clearance") != std::string::npos) said_hole_clearance = true;
+        if (w.find("min_copper_edge_clearance") != std::string::npos) said_edge = true;
+        if (w.find("min_via_annular_width") != std::string::npos) said_annular = true;
+    }
+    CT_CHECK(said_hole_to_hole);
+    CT_CHECK(said_hole_clearance);
+    CT_CHECK(said_edge);
+    CT_CHECK(said_annular);
+
+    // The floors survive a native JSON round-trip, so a board re-saved from
+    // JSON keeps the evidence that the via geometry was clamped.
+    JsonValue j = board_to_json(b);
+    const JsonValue* d = j.find("defaults");
+    CT_CHECK(d != nullptr);
+    CT_CHECK_NEAR(d->get_number("min_through_hole_mm", -1), 0.3, 1e-9);
+    CT_CHECK_NEAR(d->get_number("min_via_diameter_mm", -1), 0.6, 1e-9);
+    CT_CHECK_NEAR(d->get_number("min_via_annular_mm", -1), 0.15, 1e-9);
+    CT_CHECK_NEAR(d->get_number("min_hole_to_hole_mm", -1), 0.5, 1e-9);
+    CT_CHECK_NEAR(d->get_number("min_copper_edge_clearance_mm", -1), 0.4, 1e-9);
+
+    fs::remove(pcb);
+    fs::remove(proj);
+}
+
+// A project that declares NO via/hole floors must leave the router's built-in
+// geometry completely untouched, and must emit no floor warnings. This is the
+// regression guard against clamping on an absent key (0 must mean "no floor",
+// never "a zero-sized via").
+CT_TEST(kicad_project_absent_via_floors_change_nothing) {
+    namespace fs = std::filesystem;
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 1 \"N1\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        ")\n";
+    static const char* kProj =
+        "{ \"board\": { \"design_settings\": { \"rules\": {"
+        "  \"min_track_width\": 0.1, \"min_clearance\": 0.1 } } },"
+        "  \"net_settings\": { \"classes\": ["
+        "    {\"name\": \"Default\", \"clearance\": 0.1, \"track_width\": 0.15,"
+        "     \"via_diameter\": 0.45, \"via_drill\": 0.2 } ] } }";
+    const std::string base =
+        (fs::temp_directory_path() / "copperline_via_floor_absent_test").string();
+    const std::string pcb = base + ".kicad_pcb";
+    const std::string proj = base + ".kicad_pro";
+    { std::ofstream f(pcb); f << kPcb; }
+    { std::ofstream f(proj); f << kProj; }
+
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_file(pcb);
+    const Board& b = ir.board;
+
+    CT_CHECK(b.defaults.min_through_hole_nm == 0);
+    CT_CHECK(b.defaults.min_via_diameter_nm == 0);
+    CT_CHECK(b.defaults.min_via_annular_nm == 0);
+    // The class geometry is adopted verbatim, as before this change.
+    CT_CHECK(b.defaults.via_outer_nm == mm_to_nm(0.45));
+    CT_CHECK(b.defaults.via_hole_nm == mm_to_nm(0.2));
+    for (const auto& w : ir.warnings) {
+        CT_CHECK(w.find("min_hole_to_hole") == std::string::npos);
+        CT_CHECK(w.find("min_via_annular_width") == std::string::npos);
+    }
+
+    fs::remove(pcb);
+    fs::remove(proj);
+}
+
 // A zero minimum clearance is a legitimate design rule (flat_hierarchy
 // declares min_clearance 0); the loader must accept it instead of rejecting
 // the board as malformed.

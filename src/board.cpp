@@ -1273,6 +1273,38 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
         }
         need_pos("via_outer_mm", board.defaults.via_outer_nm);
         need_pos("via_hole_mm", board.defaults.via_hole_nm);
+        // Hole / via DRC floors (optional; absent = the design declares none).
+        if (def->has("min_through_hole_mm")) {
+            const double v = def->get_number("min_through_hole_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "min_through_hole_mm must be >= 0");
+            board.defaults.min_through_hole_nm = mm_to_nm(v);
+        }
+        if (def->has("min_via_diameter_mm")) {
+            const double v = def->get_number("min_via_diameter_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "min_via_diameter_mm must be >= 0");
+            board.defaults.min_via_diameter_nm = mm_to_nm(v);
+        }
+        if (def->has("min_via_annular_mm")) {
+            const double v = def->get_number("min_via_annular_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "min_via_annular_mm must be >= 0");
+            board.defaults.min_via_annular_nm = mm_to_nm(v);
+        }
+        if (def->has("min_hole_clearance_mm")) {
+            const double v = def->get_number("min_hole_clearance_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "min_hole_clearance_mm must be >= 0");
+            board.defaults.min_hole_clearance_nm = mm_to_nm(v);
+        }
+        if (def->has("min_hole_to_hole_mm")) {
+            const double v = def->get_number("min_hole_to_hole_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "min_hole_to_hole_mm must be >= 0");
+            board.defaults.min_hole_to_hole_nm = mm_to_nm(v);
+        }
+        if (def->has("min_copper_edge_clearance_mm")) {
+            const double v = def->get_number("min_copper_edge_clearance_mm", 0.0);
+            if (v < 0)
+                throw BoardError(InputKind::kRule, "min_copper_edge_clearance_mm must be >= 0");
+            board.defaults.min_copper_edge_clearance_nm = mm_to_nm(v);
+        }
         if (def->has("default_current_a")) {
             double c = def->get_number("default_current_a", -1);
             if (c < 0) throw BoardError(InputKind::kRule, "default_current_a must be >= 0");
@@ -1545,6 +1577,21 @@ JsonValue board_to_json(const Board& board) {
         d["clearance_mm"] = nm_to_mm(board.defaults.clearance_nm);
         d["via_outer_mm"] = nm_to_mm(board.defaults.via_outer_nm);
         d["via_hole_mm"] = nm_to_mm(board.defaults.via_hole_nm);
+        // Hole / via DRC floors imported from design_settings.rules. Emitted
+        // only when the design actually declared one (0 = no floor), so a
+        // native JSON board round-trips byte-identically to before this change.
+        if (board.defaults.min_through_hole_nm > 0)
+            d["min_through_hole_mm"] = nm_to_mm(board.defaults.min_through_hole_nm);
+        if (board.defaults.min_via_diameter_nm > 0)
+            d["min_via_diameter_mm"] = nm_to_mm(board.defaults.min_via_diameter_nm);
+        if (board.defaults.min_via_annular_nm > 0)
+            d["min_via_annular_mm"] = nm_to_mm(board.defaults.min_via_annular_nm);
+        if (board.defaults.min_hole_clearance_nm > 0)
+            d["min_hole_clearance_mm"] = nm_to_mm(board.defaults.min_hole_clearance_nm);
+        if (board.defaults.min_hole_to_hole_nm > 0)
+            d["min_hole_to_hole_mm"] = nm_to_mm(board.defaults.min_hole_to_hole_nm);
+        if (board.defaults.min_copper_edge_clearance_nm > 0)
+            d["min_copper_edge_clearance_mm"] = nm_to_mm(board.defaults.min_copper_edge_clearance_nm);
         d["default_current_a"] = board.defaults.default_current_a;
         root["defaults"] = d;
     }
