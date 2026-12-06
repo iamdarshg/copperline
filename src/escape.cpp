@@ -667,7 +667,8 @@ bool direct_seg_legal(const Board& work, const RuleResolver& resolver,
 bool try_direct_candidate(const Board& work, const RuleResolver& resolver,
                           const ElectricalContext& ctx, const FinePitchFootprint& fp,
                           const Terminal& t, const EscapePortal& portal, Coord width,
-                          bool is_neck, Coord max_clear_nm, EscapeCandidate& out) {
+                          bool is_neck, Coord max_clear_nm, bool octilinear_only,
+                          EscapeCandidate& out) {
     Coord half_w = width / 2;
     const Coord max_clear = std::max(fp.clearance_nm, max_clear_nm);
     const Point a = t.pos, b = portal.pos;
@@ -676,10 +677,19 @@ bool try_direct_candidate(const Board& work, const RuleResolver& resolver,
     // Issue #17: prefer the direct arbitrary-angle segment when exactly
     // legal (a clear diagonal is one natural segment, never 45-straight-45
     // or an elbow). Manhattan elbows are the fallback only.
+    // Octilinear mode: the direct leg is acceptable only when it already lies
+    // on the 0/45/90 grid. An axis-aligned leg is handled further down; a
+    // perfect 45 is one natural segment and stays. Anything else is refused so
+    // the elbow fallback (or A* in the caller) emits grid-aligned copper
+    // instead of an arbitrary chord.
+    const bool direct_on_grid =
+        a.x == b.x || a.y == b.y ||
+        (a.x > b.x ? a.x - b.x : b.x - a.x) == (a.y > b.y ? a.y - b.y : b.y - a.y);
     if (a == b) {
         // Degenerate: pad already at the portal; no copper needed.
     } else if (direct_seg_legal(work, resolver, ctx, t.net, {a, b}, half_w, t.layer,
-                                max_clear)) {
+                                max_clear) &&
+               (!octilinear_only || direct_on_grid)) {
         // Single natural-angle segment; handled by the shared epilogue.
     } else if (a.x == b.x || a.y == b.y) {
         return false;
@@ -1000,7 +1010,7 @@ void run_fallback_attempt(const Board& work, const RuleResolver& resolver,
                           const std::vector<double>& pad_layer_mult, const AStarConfig& cfg,
                           LayerId alt_layer, Coord pitch_nm, const FallbackAttempt& spec,
                           const std::chrono::steady_clock::time_point& deadline,
-                          std::atomic<bool>& aborted, FallbackAttempt& out) {
+                          std::atomic<bool>& aborted, bool octilinear, FallbackAttempt& out) {
     out = spec;
     out.found = false;
     // Shared route-command deadline (7bd2191), observed at the same logical
@@ -1023,9 +1033,14 @@ void run_fallback_attempt(const Board& work, const RuleResolver& resolver,
         local = local_escape_board(work, corridor);
     }
     LayerId target = spec.to_alt_layer ? alt_layer : t.layer;
+    // Octilinear: this escape graph must obey the same "no direct
+    // arbitrary-angle chord" rule as the main router, or a pad exit could
+    // still reintroduce one after the guard passed elsewhere.
+    SparseGraphBudget escape_budget;
+    escape_budget.octilinear = octilinear;
     SparseRoutingGraph g = SparseRoutingGraph::build(local, resolver, t.net, t.pos,
                                                      spec.portal.pos, t.layer, target,
-                                                     spec.route_width_nm, ctx);
+                                                     spec.route_width_nm, ctx, escape_budget);
     AStarResult res = astar_route(g, pad_layer_mult, cfg);
     if (expired_here()) return;
     if (!res.found) return;
@@ -1034,7 +1049,11 @@ void run_fallback_attempt(const Board& work, const RuleResolver& resolver,
                            t.id, spec.portal, fp.channel_count, c))
         return;
     c.use_neckdown = spec.is_neck;
-    if (simplify_escape_traces(work, resolver, ctx, t.net, c.traces)) {
+    // Octilinear: the escape simplifier short-cuts waypoints the same way the
+    // main one does, so it gets the same grid restriction.
+    SimplifyOptions sopts;
+    sopts.octilinear = octilinear;
+    if (simplify_escape_traces(work, resolver, ctx, t.net, c.traces, sopts)) {
         c.length_nm = 0;
         for (const auto& s : c.traces) c.length_nm += euclid_len_nm(s.a, s.b);
     }
@@ -1499,7 +1518,7 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
                     if (static_cast<int>(by_sig.size()) >= kNeed) break;
                     EscapeCandidate c;
                     if (try_direct_candidate(work, resolver, ctx, fp, *t, portal, w, is_neck,
-                                             direct_max_clear, c))
+                                             direct_max_clear, options_.octilinear, c))
                         note(c);
                 }
                 if (static_cast<int>(by_sig.size()) >= kNeed) break;
@@ -1561,7 +1580,8 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
                 fan_out_tasks(jobs.size(), pad_threads, [&](std::size_t k) {
                     run_fallback_attempt(work, resolver, ctx, fp, *t, style, have_via,
                                          pad_layer_mult, cfg, alt_layer, pitch2, *jobs[k],
-                                         options_.deadline, aborted, *jobs[k]);
+                                         options_.deadline, aborted, options_.octilinear,
+                                         *jobs[k]);
                 });
             };
             const auto select_range = [&](std::vector<PortalSlot>& slots, std::size_t base,
@@ -1686,7 +1706,7 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
                                             work, resolver, ctx, fp, *t, style, have_via,
                                             pad_layer_mult, cfg, alt_layer, pitch2,
                                             *jobs[k], options_.deadline, aborted,
-                                            *jobs[k]);
+                                            options_.octilinear, *jobs[k]);
                                     });
                             } else {
                                 run_job_range(wave_neck, nbase, nend);

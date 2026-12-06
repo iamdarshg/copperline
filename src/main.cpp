@@ -24,6 +24,7 @@
 #endif
 
 #include "router/analyze.h"
+#include "router/angle_guard.h"
 #include "router/board.h"
 #include "router/dsn.h"
 #include "router/engine.h"
@@ -89,6 +90,10 @@ struct Flags {
     bool max_multiply_nodes_set = false;
     bool no_tuning = false;  // issue #15: disable post-route length tuning
     bool no_optimizer = false;  // Prompt 5: disable cleanup optimizer
+    // Octilinear output: miter corners to 0/45/90 and refuse to write a board
+    // whose copper still carries any other angle. Off by default so existing
+    // invocations are byte-for-byte unchanged.
+    bool octilinear = false;
     // Hard-ish router memory bound (MB). Caps the batch width and scratch
     // accounting; combine with an OS-level cap for a hard limit.
     int memory_budget_mb = 0;  // 0 = engine default (600 MB)
@@ -374,6 +379,8 @@ bool parse_flags(const std::vector<std::string>& args, std::size_t start, Flags&
             f.no_tuning = true;  // issue #15
         } else if (a == "--no-optimizer") {
             f.no_optimizer = true;  // Prompt 5
+        } else if (a == "--octilinear") {
+            f.octilinear = true;  // 0/45/90 only: miter + emit guard
         } else if (a == "--straighten") {
             f.gloss_straighten = true;  // item 30
         } else if (a == "--recorner") {
@@ -1451,12 +1458,23 @@ int cmd_route(const Flags& f) {
                                ? kInvalidInput : kBadRules,
                         "malformed_rules", serr);
     }
+    // --octilinear asks for a 0/45/90 board: turn the corner-miter pass on so
+    // 90 degree bends get 45 degree chamfers, and remember the request so the
+    // emit boundary can refuse to write a board that still carries other
+    // angles. Applied AFTER load_strategy so an explicit CLI flag wins over
+    // a strategy file, the same precedence every other CLI override uses.
+    if (f.octilinear) opt.strategy_orthogonal = true;
     if (f.progress) {
         opt.progress = [](const JsonValue& ev) {
             std::cerr << serialize_json(ev) << "\n";
         };
     }
     opt.time_stages = f.time_stages;
+    // --octilinear needs the pre-route copper so a refusal can say whether an
+    // off-grid segment was inherited or produced here. Copied (not moved)
+    // because RouterEngine takes ownership of lb.board below.
+    Board lb_input;
+    if (f.octilinear) lb_input = lb.board;
     RouterEngine engine(std::move(lb.board), std::move(resolver), opt);
     // Issue #58: an allocation failure mid-run must not destroy the work.
     // A long run can throw std::bad_alloc (observed intermittently at 600 s
@@ -1555,6 +1573,21 @@ int cmd_route(const Flags& f) {
         return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
     };
     if (!f.output.empty()) {
+        // --octilinear: the request is a promise about the FILE we hand back,
+        // so the check runs here, before anything is written -- a refusal must
+        // leave no board on disk that claims to honour a grid it violates.
+        // It looks at the whole board on purpose: copper WE route is H/V/45 by
+        // policy, but imported copper is not, and only this check sees the
+        // difference. The pre-route snapshot is passed so the refusal can say
+        // which of the two it found instead of guessing.
+        if (f.octilinear) {
+            const AngleReport angles = check_octilinear(routed, &lb_input);
+            if (!angles.ok()) {
+                return fail(f, kViolation, "not_octilinear",
+                            format_angle_refusal(angles, f.board));
+            }
+            rj["octilinear"] = true;
+        }
         std::string err;
         bool ok = false;
         if (has_suffix(f.output, ".ses")) {

@@ -975,7 +975,14 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
             Segment direct{a, b};
             Point rep{(a.x + b.x) / 2, (a.y + b.y) / 2};
             bool direct_ok = false;
-            if (!seg_in_bounds(direct, committed.bounds(), half_w)) {
+            // Octilinear budget: a diagonal pair must be served by the two
+            // L-elbow orders below (axis-aligned legs), never by a direct
+            // arbitrary-angle chord. Skipping the probe entirely keeps the
+            // rejected-probe ledger honest: no "would have been legal"
+            // evidence is emitted for an edge this mode forbids.
+            if (budget.octilinear && !is_aligned) {
+                // fall through to the elbow candidates
+            } else if (!seg_in_bounds(direct, committed.bounds(), half_w)) {
                 out.probes[out.n_probes++] = {-1, "bounds", "off_board", layer, rep};
             } else if (const Obstacle* od = first_blocker(direct, layer)) {
                 out.probes[out.n_probes++] = {od->net, od->kind, od->desc, layer, rep};

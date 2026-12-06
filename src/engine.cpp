@@ -503,6 +503,9 @@ RouteReport RouterEngine::run() {
         // Phase 3 item 21: fanout arrangement preference from the strategy.
         escape_options.fanout_pattern = options_.strategy_fanout_pattern;
         escape_options.fanout_dir = options_.strategy_fanout_dir;
+        // Octilinear output: pad exits may not emit an arbitrary-angle chord;
+        // they fall back to Manhattan elbows so the guard can hold.
+        escape_options.octilinear = options_.strategy_orthogonal;
         EscapePlanner planner(escape_options);
         EscapeResult esc = planner.plan(board_, resolver_, ctx);
         report.escape_stage.pads_total = esc.pads_total;
@@ -1519,6 +1522,10 @@ RouteReport RouterEngine::run() {
                 SparseGraphBudget epoch_graph_budget;
         epoch_graph_budget.max_bases = active_budget.graph_max_bases;
         epoch_graph_budget.k_nearest = active_budget.graph_k_nearest;
+        // Octilinear output (--octilinear): the graph must not offer a direct
+        // arbitrary-angle line-of-sight edge, so every consumer of this
+        // budget (epoch A*, last-resort rebuild, portfolio) stays grid-only.
+        epoch_graph_budget.octilinear = options_.strategy_orthogonal;
                 if (active_budget.route_k > 1 && !tasks[ti].is_pair_corridor) {
                     PortfolioOptions po;
                     po.requested_k = active_budget.route_k;

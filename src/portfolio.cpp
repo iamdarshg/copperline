@@ -66,7 +66,8 @@ std::vector<double> eff_mult_for(const Board& snapshot, const RuleResolver& reso
 bool materialize_ordinary(const Board& snapshot, const RuleResolver& resolver,
                           const ConnectionTask& task, const SparseRoutingGraph& graph,
                           const AStarResult& res, Coord width, bool imp_active,
-                          const ElectricalContext& ctx, CandidateRoute& out) {
+                          const ElectricalContext& ctx, bool octilinear,
+                          CandidateRoute& out) {
     out.traces.clear();
     out.vias.clear();
     bool saw_via = false;
@@ -132,8 +133,10 @@ bool materialize_ordinary(const Board& snapshot, const RuleResolver& resolver,
     out.traces.insert(out.traces.end(), stub_segs.begin(), stub_segs.end());
     stub_mask.resize(out.traces.size(), 0);
     for (std::size_t i = route_segs.size(); i < out.traces.size(); ++i) stub_mask[i] = 1;
+    SimplifyOptions sopts;
+    sopts.octilinear = octilinear;
     simplify_candidate_traces(snapshot, resolver, ctx, task.net, out.traces, stub_mask,
-                              simplify_exempt_task(task));
+                              simplify_exempt_task(task), sopts);
     out.found = true;
     return true;
 }
@@ -689,8 +692,11 @@ PortfolioResult build_portfolio(const Board& snapshot, const RuleResolver& resol
     if (!base_res.found && base_res.fail_reason != "budget_exhausted" &&
         !pf_budget.is_last_resort()) {
         // Issue #4 last resort: wide bases + K=64 before unreachable.
-        SparseRoutingGraph lr_graph =
-            build_pf_graph(nullptr, 0, SparseGraphBudget::last_resort());
+        // Scale only: carry the octilinear refusal forward so escalation can
+        // never reintroduce a direct arbitrary-angle chord.
+        SparseGraphBudget lr = SparseGraphBudget::last_resort();
+        lr.octilinear = pf_budget.octilinear;
+        SparseRoutingGraph lr_graph = build_pf_graph(nullptr, 0, lr);
         out.graph_builds += 1;
         std::vector<Coord> lr_bias = pull_bias(lr_graph);
         AStarResult lr_res =
@@ -967,7 +973,7 @@ PortfolioResult build_portfolio(const Board& snapshot, const RuleResolver& resol
             }
         }
         if (!materialize_ordinary(snapshot, resolver, task, a.graph, a.res, width,
-                                  imp_active, ctx, cand)) {
+                                  imp_active, ctx, pf_budget.octilinear, cand)) {
             continue;  // bundle infeasible: skip, never half-build
         }
         std::string why;

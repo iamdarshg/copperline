@@ -126,6 +126,12 @@ constexpr int graph_percolation_k(std::size_t max_bases) {
 struct SparseGraphBudget {
     std::size_t max_bases = 384;
     int k_nearest = 16;
+    // Octilinear output: refuse the direct arbitrary-angle line-of-sight edge
+    // (Issue #2/#3) so a diagonal pair is served only by the two L-elbow
+    // orders, whose legs are axis-aligned. A* then yields 0/45/90 copper by
+    // construction instead of an arbitrary chord. Off by default; carries
+    // through defaults()/last_resort()/minimal() only when copied.
+    bool octilinear = false;
     static SparseGraphBudget defaults() { return SparseGraphBudget{}; }
     // Genuinely expanded last-resort scale: wide base set, percolation-floor K.
     // Consumed by the unreachable fallback in route_candidate_task /

@@ -60,6 +60,12 @@ struct SimplifyOptions {
     Coord tiny_jog_nm = 0;  // 0 = auto: max(width/4, 5um)
     bool use_visibility = true;
     std::size_t max_corners = 256;
+    // Octilinear mode: no simplified leg may leave the 0/45/90 grid. The point
+    // of the flag is that every shortcut below (direct src->dst, visibility
+    // bend, string pull, jog removal) is a candidate arbitrary-angle leg; each
+    // one used to be accepted purely on legality. With this set they are only
+    // accepted when the resulting leg is an axis line or an exact 45.
+    bool octilinear = false;
 };
 
 struct SimplifyStats {

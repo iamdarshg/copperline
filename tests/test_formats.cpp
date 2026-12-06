@@ -3,6 +3,8 @@
 // honors determinism, integer-nm geometry and never-silent warnings.
 #include "helpers.h"
 
+#include "router/analyze.h"
+#include "router/angle_guard.h"
 #include "router/board.h"
 #include "router/dsn.h"
 #include "router/engine.h"
@@ -1740,6 +1742,108 @@ CT_TEST(kicad_paste_only_aperture_is_not_copper) {
     CT_CHECK(ir.board.terminals.size() == 1);
     CT_CHECK(ir.board.terminals[0].pin == "9");
     CT_CHECK(ir.board.mechanical_pads.empty());
+}
+
+// ---- issue: octilinear (0/45/90 degree) output guard ------------------------
+// The guard is what makes the CLI's promise true: it looks at the whole board
+// at the emit boundary and refuses if any copper segment is off the grid this
+// router claims to honour. These tests pin the predicate and the census.
+CT_TEST(octilinear_guard_rejects_off_angle_segment) {
+    // A 63.4 degree segment (dx=100, dy=200) is a real arc chord, not an
+    // integer rounding artifact, and must be rejected.
+    Board b;
+    TraceSeg t;
+    t.net = 1;
+    t.layer = 0;
+    t.a = Point{0, 0};
+    t.b = Point{1000000, 2000000};
+    b.traces.push_back(t);
+    const AngleReport rep = check_octilinear(b);
+    CT_CHECK(rep.segments_total == 1);
+    CT_CHECK(rep.offending == 1);
+    CT_CHECK(!rep.ok());
+    CT_CHECK(rep.horizontal == 0);
+    CT_CHECK(rep.vertical == 0);
+    CT_CHECK(rep.diagonal == 0);
+}
+
+CT_TEST(octilinear_guard_accepts_axis_and_45) {
+    Board b;
+    {
+        TraceSeg t;  // horizontal
+        t.net = 1; t.layer = 0;
+        t.a = Point{0, 0};
+        t.b = Point{2000000, 0};
+        b.traces.push_back(t);
+    }
+    {
+        TraceSeg t;  // vertical
+        t.net = 1; t.layer = 0;
+        t.a = Point{0, 0};
+        t.b = Point{0, 2000000};
+        b.traces.push_back(t);
+    }
+    {
+        TraceSeg t;  // exactly 45 degrees
+        t.net = 1; t.layer = 0;
+        t.a = Point{0, 0};
+        t.b = Point{2000000, 2000000};
+        b.traces.push_back(t);
+    }
+    const AngleReport rep = check_octilinear(b);
+    CT_CHECK(rep.segments_total == 3);
+    CT_CHECK(rep.offending == 0);
+    CT_CHECK(rep.ok());
+    CT_CHECK(rep.horizontal == 1);
+    CT_CHECK(rep.vertical == 1);
+    CT_CHECK(rep.diagonal == 1);
+}
+
+CT_TEST(octilinear_guard_tolerates_nm_rounding_on_45) {
+    // Board coordinates are integer nm; a geometrically exact 45 degree
+    // segment imported from a rounded source can differ by a few nm in one
+    // axis. dx=2000000, dy=2000001 is still visually and electrically 45.
+    Board b;
+    TraceSeg t;
+    t.net = 1; t.layer = 0;
+    t.a = Point{0, 0};
+    t.b = Point{2000000, 2000001};
+    b.traces.push_back(t);
+    const AngleReport rep = check_octilinear(b);
+    CT_CHECK(rep.offending == 0);
+    CT_CHECK(rep.diagonal == 1);
+}
+
+CT_TEST(octilinear_guard_skips_degenerate_and_vias) {
+    Board b;
+    TraceSeg t;  // zero-length: not an angle
+    t.net = 1; t.layer = 0;
+    t.a = Point{1000000, 1000000};
+    t.b = Point{1000000, 1000000};
+    b.traces.push_back(t);
+    // A via is a circle, not a directed segment; it carries no angle.
+    Via v;
+    v.net = 1;
+    v.pos = Point{500000, 500000};
+    b.vias.push_back(v);
+    const AngleReport rep = check_octilinear(b);
+    CT_CHECK(rep.segments_total == 0);
+    CT_CHECK(rep.offending == 0);
+    CT_CHECK(rep.ok());
+}
+
+CT_TEST(octilinear_guard_refusal_names_the_offender) {
+    Board b;
+    TraceSeg t;
+    t.net = 7; t.layer = 2;
+    t.a = Point{0, 0};
+    t.b = Point{1000000, 2000000};
+    b.traces.push_back(t);
+    const AngleReport rep = check_octilinear(b);
+    const std::string msg = format_angle_refusal(rep, "synthetic.kicad_pcb");
+    CT_CHECK(msg.find("1 of 1 segments") != std::string::npos);
+    CT_CHECK(msg.find("net 7") != std::string::npos);
+    CT_CHECK(msg.find("imported copper") != std::string::npos);
 }
 
 int main() { return copperline::test::run_all_tests(); }

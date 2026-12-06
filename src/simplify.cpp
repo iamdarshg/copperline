@@ -19,12 +19,27 @@ Coord max_clear_for_net(const Board& board, const RuleResolver& resolver, NetId 
     return m;
 }
 
+// True when the segment lies along 0, 45 or 90 degrees within `tol_nm` of axis
+// mismatch. Same rule (and same tolerance) as the emit-time angle guard, kept
+// here so the simplifier never produces a leg the guard will reject.
+bool octilinear_leg(Point a, Point b, Coord tol_nm) {
+    const Coord dx = a.x > b.x ? a.x - b.x : b.x - a.x;
+    const Coord dy = a.y > b.y ? a.y - b.y : b.y - a.y;
+    if (dx == 0 || dy == 0) return true;
+    const Coord diff = dx > dy ? dx - dy : dy - dx;
+    return diff <= tol_nm;
+}
+
 bool all_legal(const Board& board, const RuleResolver& resolver, NetId net, LayerId layer,
-               Coord width_nm, const std::vector<Point>& pts, const ElectricalContext& ctx) {
+               Coord width_nm, const std::vector<Point>& pts, const ElectricalContext& ctx,
+               bool octilinear = false) {
     // S4: one shared clearance cache for the whole run, not one scan per leg.
     SegLegalityCtx leg(board, resolver, ctx, net, layer, width_nm);
     for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
         if (pts[i] == pts[i + 1]) continue;
+        // Octilinear: the merge/jog gates below must not re-admit an off-grid
+        // leg that the main `legal` predicate just refused.
+        if (octilinear && !octilinear_leg(pts[i], pts[i + 1], 1000)) return false;
         if (!leg.segment_legal({pts[i], pts[i + 1]})) return false;
     }
     return true;
@@ -338,6 +353,11 @@ std::vector<Point> simplify_polyline(const Board& board, const RuleResolver& res
     SegLegalityCtx leg(board, resolver, ctx, net, layer, width_nm);
     auto legal = [&](Point a, Point b) {
         if (a == b) return true;
+        // Octilinear mode: a leg is only usable when it is legal AND stays on
+        // the 0/45/90 grid. Every shortcut in this function is otherwise free
+        // to pick an arbitrary angle (the visibility bend and the string pull
+        // both do), which is exactly what --octilinear must not emit.
+        if (opt.octilinear && !octilinear_leg(a, b, 1000)) return false;
         return leg.segment_legal({a, b});
     };
 
@@ -404,7 +424,7 @@ std::vector<Point> simplify_polyline(const Board& board, const RuleResolver& res
                 for (std::size_t q = (refined.empty() ? 0 : 1); q < pulled.size(); ++q)
                     refined.push_back(pulled[q]);
             }
-            if (all_legal(board, resolver, net, layer, width_nm, refined, ctx)) best = refined;
+            if (all_legal(board, resolver, net, layer, width_nm, refined, ctx, opt.octilinear)) best = refined;
         }
     }
 
@@ -416,7 +436,7 @@ std::vector<Point> simplify_polyline(const Board& board, const RuleResolver& res
             if (collinear_middle(best[i], best[i + 1], best[i + 2])) {
                 std::vector<Point> trial = best;
                 trial.erase(trial.begin() + (i + 1));
-                if (all_legal(board, resolver, net, layer, width_nm, trial, ctx)) {
+                if (all_legal(board, resolver, net, layer, width_nm, trial, ctx, opt.octilinear)) {
                     best = std::move(trial);
                     changed = true;
                     break;
@@ -443,7 +463,7 @@ std::vector<Point> simplify_polyline(const Board& board, const RuleResolver& res
                     continue;
                 std::vector<Point> trial = best;
                 trial.erase(trial.begin() + (i + 1));
-                if (all_legal(board, resolver, net, layer, width_nm, trial, ctx)) {
+                if (all_legal(board, resolver, net, layer, width_nm, trial, ctx, opt.octilinear)) {
                     best = std::move(trial);
                     jog_changed = true;
                     break;
@@ -453,7 +473,7 @@ std::vector<Point> simplify_polyline(const Board& board, const RuleResolver& res
     }
 
     // 5. Exact gate: any illegal leg retains the prior legal geometry.
-    if (!all_legal(board, resolver, net, layer, width_nm, best, ctx)) return clean;
+    if (!all_legal(board, resolver, net, layer, width_nm, best, ctx, opt.octilinear)) return clean;
     return best;
 }
 

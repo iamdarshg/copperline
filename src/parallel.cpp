@@ -1323,7 +1323,12 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
     const bool escalate = source_isolated ||
                           (!res.found && res.fail_reason != "budget_exhausted");
     if (escalate && !eff_budget.is_last_resort()) {
-        const SparseGraphBudget lr = SparseGraphBudget::last_resort();
+        SparseGraphBudget lr = SparseGraphBudget::last_resort();
+        // The last-resort shape is a scale change (wider bases, larger K), not
+        // a policy change: the octilinear refusal of direct arbitrary-angle
+        // edges must survive the escalation, or a struggling task would emit
+        // exactly the chords the global mode forbids.
+        lr.octilinear = eff_budget.octilinear;
         // Release the culled graph BEFORE building the last-resort one. The
         // two are not needed simultaneously: A* on `lr_graph` is what decides
         // success, and `graph` is only overwritten afterwards (by move) in
@@ -1507,8 +1512,10 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         // Simplify against the sibling-exempt view (same board the graph
         // was built on) so the envelope keeps #17 minimum-bend geometry.
         std::vector<char> no_stub(cand.traces.size(), 0);
+        SimplifyOptions sopts;
+        sopts.octilinear = eff_budget.octilinear;
         simplify_candidate_traces(filt, resolver, ctx, task.net, cand.traces,
-                                  no_stub, simplify_exempt_task(task));
+                                  no_stub, simplify_exempt_task(task), sopts);
         // Issue #8: recompute from final copper (simplification shortens it).
         cand.materialized_cost_nm =
             materialized_route_cost(cand.traces, cand.vias, eff_mult, astar_cfg);
@@ -1594,8 +1601,10 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         stub_mask.resize(cand.traces.size(), 0);
         for (std::size_t i = route_segs.size(); i < cand.traces.size(); ++i)
             stub_mask[i] = 1;
+        SimplifyOptions sopts;
+        sopts.octilinear = eff_budget.octilinear;
         simplify_candidate_traces(snapshot, resolver, ctx, task.net, cand.traces,
-                                  stub_mask, simplify_exempt_task(task));
+                                  stub_mask, simplify_exempt_task(task), sopts);
     }
     // Issue #8: recompute from final copper (simplification + stubs change it).
     cand.materialized_cost_nm =

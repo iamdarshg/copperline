@@ -197,6 +197,14 @@ struct EscapeOptions {
     std::string fanout_pattern = "auto";
     // Preferred principal direction (0..7 as principal_direction) or -1.
     int fanout_dir = -1;
+    // Octilinear output: a direct pad->portal escape may only be a single
+    // segment when that segment is already on the 0/45/90 grid. Any other
+    // arbitrary angle falls through to the Manhattan elbow fallback (and,
+    // if both elbows are blocked, to the Manhattan A* search), so the
+    // emitted copper never leaves the grid this mode promises. Off by
+    // default: an arbitrary-angle direct leg is one natural segment and is
+    // otherwise preferred (Issue #17).
+    bool octilinear = false;
     // The route command owns one wall-clock budget. Escape preprocessing
     // checks the same deadline between bounded searches so a dense board
     // cannot consume the entire run before the global worker pool starts.
