@@ -1374,28 +1374,39 @@ class KicadPcbImporterImpl : public BoardImporter {
         if (board.defaults.via_outer_nm < board.defaults.via_hole_nm)
             board.defaults.via_outer_nm = board.defaults.via_hole_nm;
 
-        auto mm_warn = [&](const char* key, double v) {
+        // These four floors are checked by `router verify` (see the hole and
+        // edge blocks in src/verifier.cpp) but are NOT consulted by the path
+        // search, so the router can still commit copper that violates them and
+        // the run will report the violation instead of avoiding it. The wording
+        // says exactly that: an earlier version claimed the rules were not
+        // enforced at all, which stopped being true once the verifier learned
+        // them, and "not enforced" vs "not avoided while routing" leads a
+        // reader to very different conclusions about a clean verdict.
+        auto mm_warn = [&](const char* key, double v, const char* note) {
             std::ostringstream w;
             w << "project rule " << key << " = " << v
-              << "mm is not enforced by the router (placement check unavailable);"
-                 " verify it in KiCad DRC before trusting a clean verdict";
+              << "mm is checked by `router verify` but is not consulted while"
+                 " routing"
+              << note << "; confirm with KiCad DRC before trusting a clean verdict";
             warnings.push_back(w.str());
         };
         if (min_via_annular_mm > 0.0) {
             board.defaults.min_via_annular_nm = mm_to_nm(min_via_annular_mm);
-            mm_warn("min_via_annular_width", min_via_annular_mm);
+            mm_warn("min_via_annular_width", min_via_annular_mm,
+                    " (and is not clamped: a .kicad_dru may legitimately relax it,"
+                    " which the importer does not evaluate)");
         }
         if (min_hole_clearance_mm > 0.0) {
             board.defaults.min_hole_clearance_nm = mm_to_nm(min_hole_clearance_mm);
-            mm_warn("min_hole_clearance", min_hole_clearance_mm);
+            mm_warn("min_hole_clearance", min_hole_clearance_mm, "");
         }
         if (min_hole_to_hole_mm > 0.0) {
             board.defaults.min_hole_to_hole_nm = mm_to_nm(min_hole_to_hole_mm);
-            mm_warn("min_hole_to_hole", min_hole_to_hole_mm);
+            mm_warn("min_hole_to_hole", min_hole_to_hole_mm, "");
         }
         if (min_copper_edge_mm > 0.0) {
             board.defaults.min_copper_edge_clearance_nm = mm_to_nm(min_copper_edge_mm);
-            mm_warn("min_copper_edge_clearance", min_copper_edge_mm);
+            mm_warn("min_copper_edge_clearance", min_copper_edge_mm, "");
         }
 
         if (patterns.empty()) return;
