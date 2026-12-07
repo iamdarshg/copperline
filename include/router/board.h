@@ -112,6 +112,15 @@ struct TraceSeg {
     Segment segment() const { return {a, b}; }
 };
 
+// How KiCad drills a via. Through is the default, so a board that predates
+// these flags keeps its meaning and its serialisation is unchanged.
+enum class ViaKind : int {
+    kThrough = 0,  // plain `(via ...)`: drilled every layer
+    kMicro = 1,    // `(via micro ...)`: laser-drilled HDI via
+    kBlind = 2,    // `(via blind ...)`: reaches the outer surface only
+    kBuried = 3,   // `(via buried ...)`: interior only, both ends inside
+};
+
 struct Via {
     NetId net = -1;
     Point pos{};
@@ -120,6 +129,16 @@ struct Via {
     Coord outer_d_nm = 0;
     Coord hole_d_nm = 0;
     std::string via_class;  // style name; empty = board default
+    // KiCad writes four via forms: plain `(via ...)` (through), `(via micro
+    // ...)` (laser HDI), and `(via blind ...)` / `(via buried ...)` for
+    // plated blind and buried vias. The distinction is not cosmetic -- it
+    // selects which drill and annular floors apply -- and losing it turned
+    // every microvia and blind via into a plated through-hole on export,
+    // which is a real manufacturability change. Through is the default so
+    // boards written before these flags existed keep their meaning.
+    ViaKind kind = ViaKind::kThrough;
+    bool micro() const { return kind == ViaKind::kMicro; }
+    bool blind() const { return kind == ViaKind::kBlind || kind == ViaKind::kBuried; }
 };
 
 // Specctra keepout flavours. The file says what is forbidden inside the
@@ -467,6 +486,23 @@ struct BoardDefaults {
     Coord min_hole_clearance_nm = 0;
     Coord min_hole_to_hole_nm = 0;
     Coord min_copper_edge_clearance_nm = 0;
+    // ---- HDI microvia floors (same design_settings.rules block) ----
+    // `min_microvia_drill` is a real, enforceable floor: a 0.10 mm microvia
+    // drill against a 0.15 mm floor reports `microvia_drill_out_of_range`, and
+    // the through-hole floor is inert for microvias (0.10 passes a 0.50
+    // through-hole floor). It is adopted and checked.
+    //
+    // `min_microvia_diameter` is adopted for reporting but NOT enforced, for
+    // the same reason as the annular floor: the effective floor depends on the
+    // whole project and a `.kicad_dru` can override it. Measured on the release
+    // boards, one and the same 0.20/0.10 microvia is clean under devboard's and
+    // microarch's projects (0.2000 mm) and a violation under drone's and sdr's
+    // (0.3000 mm); microarch only reaches 0.20 because its `.kicad_dru` says
+    // `(constraint via_diameter (min 0.20mm))`, which this importer does not
+    // evaluate. Firing the key would invent violations on a board whose
+    // designer explicitly permitted the geometry.
+    Coord min_microvia_drill_nm = 0;
+    Coord min_microvia_diameter_nm = 0;
     double default_current_a = 0.5;  // used only when a net has no current data
     double default_voltage_v = 0.0;
     // Ampacity metadata (issue #7): board-level copper weight and allowed

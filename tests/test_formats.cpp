@@ -2100,4 +2100,59 @@ CT_TEST(octilinear_guard_separates_inherited_from_router_made) {
              std::string::npos);
 }
 
+CT_TEST(kicad10_name_only_nets_resolve_without_a_net_table) {
+    // Issue #67 follow-up: KiCad 10 writes `(net "GND")` with no number AND may
+    // omit the board-level net table entirely -- a net exists only because a
+    // pad/segment/via names it. The first version of this parser called num()
+    // on the token, threw `bad number 'GND' in segment net`, and then (once
+    // that was probed) resolved the name against a table that was empty, so
+    // every named net's copper was dropped with only a warning.
+    const char* kPcb =
+        "(kicad_pcb (version 20260206) (generator \"pcbnew\")\n"
+        "  (general (thickness 1.6))\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))\n"
+        "  (footprint \"Test:R_0805\" (layer \"F.Cu\") (at 100 100)\n"
+        "    (property \"Reference\" \"R1\")\n"
+        "    (pad \"1\" smd rect (at -0.95 0) (size 1 1.2) (layers \"F.Cu\") (net \"GND\"))\n"
+        "    (pad \"2\" smd rect (at 0.95 0) (size 1 1.2) (layers \"F.Cu\") (net \"VCC\"))\n"
+        "  )\n"
+        "  (footprint \"Test:C_0805\" (layer \"F.Cu\") (at 103 100)\n"
+        "    (property \"Reference\" \"C1\")\n"
+        "    (pad \"1\" smd rect (at -0.95 0) (size 1 1.2) (layers \"F.Cu\") (net \"VCC\"))\n"
+        "    (pad \"2\" smd rect (at 0.95 0) (size 1 1.2) (layers \"F.Cu\") (net \"GND\"))\n"
+        "  )\n"
+        "  (segment (start 99.05 100) (end 99.05 98.5) (width 0.25)\n"
+        "           (layer \"F.Cu\") (net \"GND\"))\n"
+        "  (via (at 99.05 98.5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\")\n"
+        "       (net \"GND\"))\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "named_net.kicad_pcb");
+    Board& b = ir.board;
+
+    // Both nets exist, by NAME, exactly once each. A name-only net must not be
+    // minted twice (once per pad that references it).
+    std::set<std::string> names;
+    for (const auto& n : b.nets) names.insert(n.name);
+    CT_CHECK(names.count("GND") == 1);
+    CT_CHECK(names.count("VCC") == 1);
+    CT_CHECK(b.nets.size() == 2);
+
+    // The copper that names those nets survives: one segment and one via, both
+    // on GND, not "unknown net; skipped".
+    CT_CHECK(b.traces.size() == 1);
+    CT_CHECK(b.vias.size() == 1);
+    auto gnd = std::find_if(b.nets.begin(), b.nets.end(),
+                            [](const NetInfo& n) { return n.name == "GND"; });
+    CT_CHECK(gnd != b.nets.end());
+    if (gnd != b.nets.end()) {
+        CT_CHECK(b.traces[0].net == gnd->id);
+        CT_CHECK(b.vias[0].net == gnd->id);
+    }
+
+    // All four pads are endpoints on a real net, none dropped as "unknown".
+    CT_CHECK(b.terminals.size() == 4);
+    for (const auto& t : b.terminals) CT_CHECK(t.net >= 0);
+}
 int main() { return copperline::test::run_all_tests(); }

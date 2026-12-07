@@ -10,6 +10,7 @@
 #include "router/board.h"
 
 #include <cmath>
+#include <cstdio>
 #include <algorithm>
 #include <fstream>
 #include <map>
@@ -154,6 +155,24 @@ class KicadImport {
     // Issue #50: name-only nets (KiCad 10) get descending synthetic numbers so
     // they can never collide with a real, file-supplied net number.
     int next_synthetic_net_ = -100000;
+    // KiCad 10 can omit the board-level net table entirely: a net exists only
+    // because a pad, segment or via names it. Resolving a name therefore has to
+    // be able to CREATE the net, otherwise every named net on such a board
+    // reports "unknown net" and its copper is dropped silently.
+    NetId ensure_net_name(const std::string& name) {
+        if (name.empty()) return -1;
+        auto it = net_name_to_id_.find(name);
+        if (it != net_name_to_id_.end()) return it->second;
+        NetInfo net;
+        net.id = next_net_id_++;
+        net.name = name;
+        result_.board.nets.push_back(net);
+        const int number = next_synthetic_net_--;
+        net_names_[number] = name;
+        net_num_to_id_[number] = net.id;
+        net_name_to_id_[name] = net.id;
+        return net.id;
+    }
     int next_term_id_ = 0;
     int zone_seq_ = 0;  // unique island id per imported copper zone
     bool warned_zone_ = false;
@@ -393,8 +412,9 @@ class KicadImport {
         // back to the number. A pad with neither is unconnected/mechanical.
         NetId resolved = -1;
         if (p.has_net_name && !p.net_name.empty()) {
-            auto it = net_name_to_id_.find(p.net_name);
-            if (it != net_name_to_id_.end()) resolved = it->second;
+            // Issue #50/#67: resolve by NAME, creating the net when the board
+            // carries no net table (KiCad 10 often has none).
+            resolved = ensure_net_name(p.net_name);
         }
         // Issue #65: a netless pad is still real copper on the board. It must
         // not become a routing endpoint (that would change every solve), but it
@@ -554,14 +574,28 @@ class KicadImport {
             }
             LayerId lid = copper_layer(la[0]);
             if (lid < 0) continue;
-            int netnum = static_cast<int>(num(na[0], "segment net"));
-            auto nit = net_num_to_id_.find(netnum);
-            if (nit == net_num_to_id_.end() || netnum == 0) {
+            // Issue #67 follow-up: KiCad 10 writes `(net "GND")` with no
+            // number, so a name here is legal. A name-only net is looked up by
+            // NAME (it already carries a synthetic negative number that the
+            // number table cannot contain), never parsed as a number. Net 0 is
+            // the unconnected net and keeps its old "unknown net" skip.
+            NetId segnet = -1;
+            if (is_integer_atom(na[0])) {
+                const int netnum = static_cast<int>(num(na[0], "segment net"));
+                if (netnum != 0) {
+                    auto nit = net_num_to_id_.find(netnum);
+                    if (nit != net_num_to_id_.end()) segnet = nit->second;
+                }
+            } else {
+                const NetId named = ensure_net_name(na[0]);
+                if (named >= 0) segnet = named;
+            }
+            if (segnet < 0) {
                 warn("segment on unknown net; skipped");
                 continue;
             }
             TraceSeg t;
-            t.net = nit->second;
+            t.net = segnet;
             t.layer = lid;
             t.a = {mm_to_nm(num(sa[0], "segment start")), mm_to_nm(num(sa[1], "segment start"))};
             t.b = {mm_to_nm(num(ea[0], "segment end")), mm_to_nm(num(ea[1], "segment end"))};
@@ -587,18 +621,38 @@ class KicadImport {
             }
             LayerId top = copper_layer(la[0]), bot = copper_layer(la[1]);
             if (top < 0 || bot < 0) continue;
-            int netnum = static_cast<int>(num(na[0], "via net"));
-            auto nit = net_num_to_id_.find(netnum);
-            if (nit == net_num_to_id_.end() || netnum == 0) {
+            // Same KiCad-10 name-only net form as segments above.
+            NetId vianet = -1;
+            if (is_integer_atom(na[0])) {
+                const int netnum = static_cast<int>(num(na[0], "via net"));
+                if (netnum != 0) {
+                    auto nit = net_num_to_id_.find(netnum);
+                    if (nit != net_num_to_id_.end()) vianet = nit->second;
+                }
+            } else {
+                const NetId named = ensure_net_name(na[0]);
+                if (named >= 0) vianet = named;
+            }
+            if (vianet < 0) {
                 warn("via on unknown net; skipped");
                 continue;
             }
             Via v;
-            v.net = nit->second;
+            v.net = vianet;
             v.pos = {mm_to_nm(num(aa[0], "via at")), mm_to_nm(num(aa[1], "via at"))};
             v.top_layer = top;
             v.bottom_layer = bot;
             v.outer_d_nm = mm_to_nm(num(tail_atoms(size).at(0), "via size"));
+            // `(via micro ...)` marks a laser-drilled HDI via. It has its own
+            // drill floor, is inert to the through-hole floor, and is exempt
+            // from hole-to-hole spacing against another microvia. Dropping the
+            // flag exported every microvia back as a plated through-hole.
+            for (const auto& k : s->children) {
+                if (!k->is_atom) continue;
+                if (k->atom == "micro") v.kind = ViaKind::kMicro;
+                else if (k->atom == "blind") v.kind = ViaKind::kBlind;
+                else if (k->atom == "buried") v.kind = ViaKind::kBuried;
+            }
             if (const SexprNode* drill = s->find_child("drill"))
                 v.hole_d_nm = mm_to_nm(num(tail_atoms(drill).at(0), "via drill"));
             else
@@ -1136,7 +1190,92 @@ class KicadPcbImporterImpl : public BoardImporter {
         // pad gaps; applying our 0.15mm default would report phantom DRC
         // errors on every one of them.
         apply_project_rules(path, r.board, r.warnings);
+        apply_dru_via_rules(path, r.board, r.warnings);
         return r;
+    }
+
+    // Read <base>.kicad_dru and adopt the UNCONDITIONAL via constraints it
+    // declares. This is the difference between inventing violations and
+    // agreeing with KiCad: microarch_8l carries `(constraint annular_width
+    // (min 0.05mm))` conditioned only on `A.Type == 'Via'`, which is exactly
+    // the board-wide annular floor, and its own comment explains that the
+    // 0.20/0.10 laser microvias are legal only because of it. Without this the
+    // verifier reported 376 microvia rows where kicad-cli 9.0.7 reported none.
+    //
+    // Deliberately narrow, because we cannot evaluate KiCad's condition
+    // language: a constraint is adopted only when its condition is either
+    // absent or matches EVERY object we would apply it to (`A.Type == 'Via'`
+    // for via floors). Anything else -- a footprint- or area-scoped rule, an
+    // `A.NetClass == ...` rule, a negative `edge_clearance` exception -- is
+    // left to KiCad and reported, never silently applied to the whole board.
+    static void apply_dru_via_rules(const std::string& board_path, Board& board,
+                                    std::vector<std::string>& warnings) {
+        const std::size_t dot = board_path.find_last_of('.');
+        if (dot == std::string::npos) return;
+        const std::string dru = board_path.substr(0, dot) + ".kicad_dru";
+        std::ifstream df(dru, std::ios::binary);
+        if (!df) return;
+        std::ostringstream ds;
+        ds << df.rdbuf();
+        // A .kicad_dru is a SEQUENCE of top-level forms -- `(version 1)` then
+        // one `(rule ...)` per rule -- and is NOT wrapped in a single
+        // s-expression. parse_sexpr returns a synthetic root whose CHILDREN are
+        // those top-level forms, so the rules live one level down, not at the
+        // root. (Reading `root->head()` therefore matched nothing at all, and
+        // silently adopted no rule on any board.)
+        std::unique_ptr<SexprNode> root;
+        try {
+            root = parse_sexpr(ds.str());
+        } catch (...) {
+            return;  // unparseable .dru: keep the project floors
+        }
+        if (!root) return;
+        for (const auto& form : root->children) {
+            if (!form || form->is_atom || form->head() != "rule") continue;
+            const SexprNode& rule = *form;
+            // A rule whose condition we cannot evaluate is skipped entirely,
+            // never applied board-wide. See the note above.
+            bool adopt = true;
+            for (const auto& c : rule.children) {
+                if (!c || c->is_atom || c->head() != "condition") continue;
+                if (c->children.size() < 2) continue;
+                const std::string cond = c->children[1]->atom;
+                if (cond.find("Via") == std::string::npos) adopt = false;
+            }
+            if (!adopt) continue;
+            for (const auto& c : rule.children) {
+                if (!c || c->is_atom || c->head() != "constraint") continue;
+                // `children[0]` is the head atom "constraint"; the constraint
+                // KIND is children[1]. Reading children[0] here compared the
+                // literal word "constraint" against "annular_width" and
+                // adopted nothing on every board.
+                if (c->children.size() < 2) continue;
+                const std::string kind = c->children[1]->atom;
+                // Read the `(min <len>)` operand.
+                double min_mm = -1.0;
+                for (const auto& op : c->children) {
+                    if (!op || op->is_atom) continue;
+                    if (op->head() != "min" || op->children.size() < 2) continue;
+                    std::string v = op->children[1]->atom;
+                    const std::size_t mm = v.find("mm");
+                    if (mm != std::string::npos) v = v.substr(0, mm);
+                    try {
+                        min_mm = std::stod(v);
+                    } catch (...) {
+                        min_mm = -1.0;
+                    }
+                }
+                if (min_mm < 0.0) continue;
+                if (kind == "annular_width") {
+                    board.defaults.min_via_annular_nm = mm_to_nm(min_mm);
+                    warnings.push_back("dru: annular_width floor " +
+                                       std::to_string(min_mm) + "mm adopted");
+                } else if (kind == "via_diameter")
+                    board.defaults.min_via_diameter_nm = mm_to_nm(min_mm);
+                else if (kind == "hole_size")
+                    board.defaults.min_through_hole_nm = mm_to_nm(min_mm);
+            }
+        }
     }
 
     // Read <base>.kicad_pro next to the board and adopt the design's own rules.
@@ -1199,6 +1338,8 @@ class KicadPcbImporterImpl : public BoardImporter {
         double min_hole_clearance_mm = -1.0;
         double min_hole_to_hole_mm = -1.0;
         double min_copper_edge_mm = -1.0;
+        double min_microvia_drill_mm = -1.0;
+        double min_microvia_dia_mm = -1.0;
         if (const JsonValue* b = j.find("board")) {
             if (const JsonValue* ds = b->find("design_settings")) {
                 if (const JsonValue* rules = ds->find("rules")) {
@@ -1210,6 +1351,8 @@ class KicadPcbImporterImpl : public BoardImporter {
                     min_hole_clearance_mm = rules->get_number("min_hole_clearance", -1.0);
                     min_hole_to_hole_mm = rules->get_number("min_hole_to_hole", -1.0);
                     min_copper_edge_mm = rules->get_number("min_copper_edge_clearance", -1.0);
+                    min_microvia_drill_mm = rules->get_number("min_microvia_drill", -1.0);
+                    min_microvia_dia_mm = rules->get_number("min_microvia_diameter", -1.0);
                 }
             }
         }
@@ -1407,6 +1550,28 @@ class KicadPcbImporterImpl : public BoardImporter {
         if (min_copper_edge_mm > 0.0) {
             board.defaults.min_copper_edge_clearance_nm = mm_to_nm(min_copper_edge_mm);
             mm_warn("min_copper_edge_clearance", min_copper_edge_mm, "");
+        }
+        // HDI floors. `min_microvia_drill` is a real constraint the verifier
+        // enforces: a microvia drill below it reports microvia_drill_out_of_range
+        // in KiCad, and the through-hole floor is inert for microvias. It is
+        // NOT clamped into the default style, because the default style is the
+        // through-hole via the router places, and microvias are inherited copper
+        // rather than something the router emits.
+        if (min_microvia_drill_mm > 0.0) {
+            board.defaults.min_microvia_drill_nm = mm_to_nm(min_microvia_drill_mm);
+            mm_warn("min_microvia_drill", min_microvia_drill_mm, "");
+        }
+        // `min_microvia_diameter` is recorded for reporting but deliberately NOT
+        // enforced: measured with kicad-cli, one and the same 0.20/0.10 microvia
+        // is clean under devboard's and microarch's projects and a violation
+        // under drone's and sdr's, and microarch only reaches 0.20 because its
+        // .kicad_dru explicitly relaxes the constraint. Firing it would invent
+        // violations on a board whose designer permitted the geometry.
+        if (min_microvia_dia_mm > 0.0) {
+            board.defaults.min_microvia_diameter_nm = mm_to_nm(min_microvia_dia_mm);
+            mm_warn("min_microvia_diameter", min_microvia_dia_mm,
+                    " (and is not enforced: the effective floor is project- and"
+                    " .kicad_dru-dependent, which the importer does not evaluate)");
         }
 
         if (patterns.empty()) return;

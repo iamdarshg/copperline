@@ -1321,6 +1321,17 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
                 throw BoardError(InputKind::kRule, "min_copper_edge_clearance_mm must be >= 0");
             board.defaults.min_copper_edge_clearance_nm = mm_to_nm(v);
         }
+        if (def->has("min_microvia_drill_mm")) {
+            const double v = def->get_number("min_microvia_drill_mm", 0.0);
+            if (v < 0) throw BoardError(InputKind::kRule, "min_microvia_drill_mm must be >= 0");
+            board.defaults.min_microvia_drill_nm = mm_to_nm(v);
+        }
+        if (def->has("min_microvia_diameter_mm")) {
+            const double v = def->get_number("min_microvia_diameter_mm", 0.0);
+            if (v < 0)
+                throw BoardError(InputKind::kRule, "min_microvia_diameter_mm must be >= 0");
+            board.defaults.min_microvia_diameter_nm = mm_to_nm(v);
+        }
         if (def->has("default_current_a")) {
             double c = def->get_number("default_current_a", -1);
             if (c < 0) throw BoardError(InputKind::kRule, "default_current_a must be >= 0");
@@ -1568,6 +1579,13 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
             via.outer_d_nm = mm_to_nm(outer);
             via.hole_d_nm = mm_to_nm(hole);
             via.via_class = t.get_string("class");
+            // Absent means "not a microvia", so boards written before the flag
+            // existed serialise and reload byte-identically.
+            via.kind = t.get_bool("micro", false) ? ViaKind::kMicro : ViaKind::kThrough;
+            const std::string kk = t.get_string("kind");
+            if (kk == "blind") via.kind = ViaKind::kBlind;
+            else if (kk == "buried") via.kind = ViaKind::kBuried;
+            else if (kk == "micro") via.kind = ViaKind::kMicro;
             board.vias.push_back(via);
         }
     }
@@ -1616,6 +1634,10 @@ JsonValue board_to_json(const Board& board) {
             d["min_hole_to_hole_mm"] = nm_to_mm(board.defaults.min_hole_to_hole_nm);
         if (board.defaults.min_copper_edge_clearance_nm > 0)
             d["min_copper_edge_clearance_mm"] = nm_to_mm(board.defaults.min_copper_edge_clearance_nm);
+        if (board.defaults.min_microvia_drill_nm > 0)
+            d["min_microvia_drill_mm"] = nm_to_mm(board.defaults.min_microvia_drill_nm);
+        if (board.defaults.min_microvia_diameter_nm > 0)
+            d["min_microvia_diameter_mm"] = nm_to_mm(board.defaults.min_microvia_diameter_nm);
         d["default_current_a"] = board.defaults.default_current_a;
         root["defaults"] = d;
     }
@@ -1784,6 +1806,11 @@ JsonValue board_to_json(const Board& board) {
         // a cluster only when every member names its class; dropping it
         // made saved plane routes fail standalone `router verify`.
         if (!v.via_class.empty()) o["class"] = v.via_class;
+        // Only emitted when true, so a board that carries no microvias keeps
+        // its existing byte-identical serialisation.
+        if (v.kind == ViaKind::kMicro) o["micro"] = true;
+        else if (v.kind == ViaKind::kBlind) o["kind"] = std::string("blind");
+        else if (v.kind == ViaKind::kBuried) o["kind"] = std::string("buried");
         vias.as_array().push_back(o);
     }
     root["vias"] = vias;

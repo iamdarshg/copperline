@@ -2368,6 +2368,10 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             LayerId lo = 0;
             LayerId hi = 0;
             bool all_layers = false;
+            // Laser-drilled HDI via (`(via micro ...)`). It is inert to the
+            // through-hole drill floor, has its own `min_microvia_drill` floor,
+            // and is exempt from hole-to-hole spacing against another microvia.
+            bool is_micro = false;
             // The pad owning this hole (nullptr for a via), so the hole query
             // can skip the land that surrounds it.
             const Terminal* term = nullptr;
@@ -2396,6 +2400,7 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             h.net = v.net;
             h.is_via = true;
             h.outer = v.outer_d_nm;
+            h.is_micro = v.micro();
             h.lo = v.top_layer;
             h.hi = v.bottom_layer;
             h.what = "via";
@@ -2431,6 +2436,16 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
         if (board.defaults.min_via_diameter_nm > 0) {
             for (const auto& h : holes) {
                 if (!h.is_via) continue;
+                // A microvia's diameter floor is project- and .kicad_dru-
+                // dependent (measured: the same 0.20/0.10 microvia is clean
+                // under devboard's and microarch's projects and a violation
+                // under drone's and sdr's, and microarch only reaches 0.20
+                // because its .kicad_dru relaxes the constraint). This
+                // importer does not evaluate .kicad_dru, so charging the
+                // through-via floor against inherited microvias would invent
+                // violations on a board whose designer permitted the
+                // geometry. Same reasoning as the annular floor.
+                if (h.is_micro) continue;
                 const Coord s = short_by(h.outer, board.defaults.min_via_diameter_nm);
                 if (s <= 0) continue;
                 emit("via_diameter", "min_via_diameter",
@@ -2443,6 +2458,10 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
         }
         if (board.defaults.min_through_hole_nm > 0) {
             for (const auto& h : holes) {
+                // A microvia is laser-drilled and is not governed by the
+                // through-hole floor: measured with kicad-cli 9.0.7, a 0.10 mm
+                // microvia drill passes a 0.50 mm min_through_hole_diameter.
+                if (h.is_micro) continue;
                 const Coord s = short_by(h.d, board.defaults.min_through_hole_nm);
                 if (s <= 0) continue;
                 emit("drill_out_of_range", "min_through_hole_diameter",
@@ -2453,9 +2472,39 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                      h.pos, 0, h.net);
             }
         }
+        // ---- min_microvia_drill ----
+        // The HDI counterpart of the through-hole floor, and the only HDI floor
+        // that is unconditional (KiCad fires it regardless of any .kicad_dru).
+        if (board.defaults.min_microvia_drill_nm > 0) {
+            for (const auto& h : holes) {
+                if (!h.is_micro) continue;
+                const Coord s = short_by(h.d, board.defaults.min_microvia_drill_nm);
+                if (s <= 0) continue;
+                emit("microvia_drill_out_of_range", "min_microvia_drill",
+                     h.what + " microvia hole " + mm3(nm_to_mm(h.d)) +
+                         "mm below board floor " +
+                         mm3(nm_to_mm(board.defaults.min_microvia_drill_nm)) +
+                         "mm (short " + mm3(nm_to_mm(s)) + "mm)",
+                     h.pos, 0, h.net);
+            }
+        }
         if (board.defaults.min_via_annular_nm > 0) {
             for (const auto& h : holes) {
                 if (!h.is_via) continue;
+                // An inherited MICROVIA is exempt from the board-wide annular
+                // floor, for three measured reasons:
+                //   * a laser microvia's ring is a different process number
+                //     from a plated through-hole annulus -- microarch's own
+                //     .kicad_dru says so in as many words and sets 0.05 mm;
+                //   * the effective floor is therefore project- and .kicad_dru-
+                //     dependent, and this importer does not evaluate .kicad_dru
+                //     conditions (firing it produced 376 rows on microarch
+                //     where kicad-cli 9.0.7 reports none);
+                //   * the router never EMITS a microvia -- every via it
+                //     constructs is a through-via -- so exempting them cannot
+                //     hide a router-created defect. Through-vias, including
+                //     inherited ones, are still charged below.
+                if (h.is_micro) continue;
                 if (h.outer <= h.d) {
                     emit("annular_width", "min_via_annular_width",
                          "via barrel " + mm3(nm_to_mm(h.outer)) +
@@ -2498,6 +2547,14 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                 const Hole& a = holes[order[oi]];
                 for (std::size_t oj = oi + 1; oj < order.size(); ++oj) {
                     const Hole& b = holes[order[oj]];
+                    // Microvia to microvia is exempt at ANY distance, including
+                    // exactly coincident and across different nets: measured
+                    // with kicad-cli 9.0.7, 0.25 mm apart (same span, different
+                    // span, different nets) and fully stacked (same net,
+                    // different nets) all report nothing. A microvia against a
+                    // THROUGH via is NOT exempt, so the exemption needs both
+                    // sides to be microvias.
+                    if (a.is_micro && b.is_micro) continue;
                     const Coord dx = b.pos.x - a.pos.x;
                     if (dx > reach) break;
                     const Coord dy = b.pos.y - a.pos.y;

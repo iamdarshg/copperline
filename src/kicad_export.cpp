@@ -432,6 +432,18 @@ std::string board_to_kicad_pcb(const Board& board) {
     }
     std::vector<const Via*> vias;
     for (const auto& v : board.vias) vias.push_back(&v);
+    // KiCad's four via forms. Writing every one as a plain `(via ...)` turned
+    // laser microvias and plated blind vias into through-holes, which changes
+    // the fabrication process (and therefore the drill and annular floors the
+    // board is graded against). Emit the form the board actually carries.
+    auto via_kw = [](ViaKind k) -> const char* {
+        switch (k) {
+            case ViaKind::kMicro: return "micro ";
+            case ViaKind::kBlind: return "blind ";
+            case ViaKind::kBuried: return "buried ";
+            default: return "";
+        }
+    };
     std::sort(vias.begin(), vias.end(), [](const Via* a, const Via* b) {
         if (a->net != b->net) return a->net < b->net;
         if (a->pos < b->pos || b->pos < a->pos) return a->pos < b->pos;
@@ -440,7 +452,8 @@ std::string board_to_kicad_pcb(const Board& board) {
     for (const Via* v : vias) {
         auto nit = net_num.find(v->net);
         int nnum = nit == net_num.end() ? 0 : nit->second;
-        os << "  (via (at " << mm_str(v->pos.x) << " " << mm_str(v->pos.y) << ") (size "
+        os << "  (via " << via_kw(v->kind) << "(at " << mm_str(v->pos.x) << " "
+           << mm_str(v->pos.y) << ") (size "
            << mm_str(v->outer_d_nm) << ") (drill " << mm_str(v->hole_d_nm) << ") (layers \""
            << esc(layer_of(v->top_layer)) << "\" \"" << esc(layer_of(v->bottom_layer))
            << "\") (net " << nnum << ") (uuid \"" << item_uuid(tstamp++) << "\"))\n";
