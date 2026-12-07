@@ -2273,6 +2273,54 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
     }
 
     clock_.phase("keepout2");
+    // Shared reporting helpers for the rule checks below. Function scope, not
+    // inside the hole block, because min_copper_edge_clearance runs after that
+    // block closes.
+    auto emit = [&](const char* type, const char* rule, std::string detail,
+                    Point at, LayerId layer, NetId na) {
+        Violation v;
+        v.type = type;
+        v.rule = rule;
+        v.net_a = na;
+        v.detail = std::move(detail);
+        v.x_mm = nm_to_mm(at.x);
+        v.y_mm = nm_to_mm(at.y);
+        v.layer = layer;
+        out.violations.push_back(std::move(v));
+    };
+    auto mm3 = [](double v) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.4f", v);
+        return std::string(b);
+    };
+    // Distance from a point to the nearest copper of one element (nm), for the
+    // kinds whose shape the hole query needs.
+    auto point_to_elem = [](const Element& e, Point p) -> double {
+        if (e.kind == Element::Kind::kTrace) {
+            return padgeom_detail::point_seg_dist(
+                static_cast<double>(p.x), static_cast<double>(p.y),
+                static_cast<double>(e.seg.a.x), static_cast<double>(e.seg.a.y),
+                static_cast<double>(e.seg.b.x), static_cast<double>(e.seg.b.y)) -
+                   static_cast<double>(e.width) / 2.0;
+        }
+        if (e.kind == Element::Kind::kVia) {
+            return std::hypot(static_cast<double>(e.via_pos.x - p.x),
+                              static_cast<double>(e.via_pos.y - p.y)) -
+                   static_cast<double>(e.via_d) / 2.0;
+        }
+        if (e.term != nullptr) {
+            return pad_seg_dist(*e.term, static_cast<double>(p.x),
+                                static_cast<double>(p.y), static_cast<double>(p.x),
+                                static_cast<double>(p.y));
+        }
+        // Fallback: exact point-to-rectangle distance on the bounding box.
+        const double dx = std::max({static_cast<double>(e.rect.x1 - p.x), 0.0,
+                                    static_cast<double>(p.x - e.rect.x2)});
+        const double dy = std::max({static_cast<double>(e.rect.y1 - p.y), 0.0,
+                                    static_cast<double>(p.y - e.rect.y2)});
+        return std::hypot(dx, dy);
+    };
+
     // ---- Hole / via floors (native DRC parity) ----
     // KiCad validates four hole constraints this verifier never checked:
     // `min_via_diameter`, `min_through_hole_diameter`, `min_via_annular_width`
@@ -2305,13 +2353,24 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
     if (board.defaults.min_via_diameter_nm > 0 ||
         board.defaults.min_through_hole_nm > 0 ||
         board.defaults.min_via_annular_nm > 0 ||
-        board.defaults.min_hole_to_hole_nm > 0) {
+        board.defaults.min_hole_to_hole_nm > 0 ||
+        board.defaults.min_hole_clearance_nm > 0) {
         struct Hole {
             Point pos{};
             Coord d = 0;
             NetId net = -1;
             bool is_via = false;
             Coord outer = 0;
+            // Layers the barrel plates copper on. A via spans top..bottom; a
+            // PTH pad reaches EVERY board layer. Layer ids are not contiguous
+            // across board types, so 'every layer' is a flag, not a sentinel
+            // span (kAllLayers == -1 would invert span_overlap).
+            LayerId lo = 0;
+            LayerId hi = 0;
+            bool all_layers = false;
+            // The pad owning this hole (nullptr for a via), so the hole query
+            // can skip the land that surrounds it.
+            const Terminal* term = nullptr;
             std::string what;  // "via" | "pad U1.4"
         };
         std::vector<Hole> holes;
@@ -2337,6 +2396,8 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             h.net = v.net;
             h.is_via = true;
             h.outer = v.outer_d_nm;
+            h.lo = v.top_layer;
+            h.hi = v.bottom_layer;
             h.what = "via";
             holes.push_back(std::move(h));
         }
@@ -2347,6 +2408,8 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             h.pos = t.pos;
             h.d = t.hole_d_nm;
             h.net = t.net;
+            h.all_layers = true;
+            h.term = &t;
             h.what = "pad " + t.component + "." + t.pin;
             holes.push_back(std::move(h));
         }
@@ -2357,27 +2420,11 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
             h.pos = t.pos;
             h.d = t.hole_d_nm;
             h.net = -1;
+            h.all_layers = true;
+            h.term = &t;
             h.what = "pad " + t.component + "." + t.pin;
             holes.push_back(std::move(h));
         }
-
-        auto emit = [&](const char* type, const char* rule, std::string detail,
-                        Point at, LayerId layer, NetId na) {
-            Violation v;
-            v.type = type;
-            v.rule = rule;
-            v.net_a = na;
-            v.detail = std::move(detail);
-            v.x_mm = nm_to_mm(at.x);
-            v.y_mm = nm_to_mm(at.y);
-            v.layer = layer;
-            out.violations.push_back(std::move(v));
-        };
-        auto mm3 = [](double v) {
-            char b[32];
-            std::snprintf(b, sizeof b, "%.4f", v);
-            return std::string(b);
-        };
 
         // ---- min_via_diameter / min_through_hole_diameter / annular ----
         // Per-hole, independent of any neighbour.
@@ -2470,6 +2517,272 @@ VerifyResult BoardVerifier::verify(const Board& board, const RuleResolver& resol
                          mid, 0, a.net);
                 }
             }
+        }
+        // ---- min_hole_clearance ----
+        // Gap between a drilled hole's EDGE and foreign copper, measured with
+        // kicad-cli 9.0.7 (bench/out/_rules2), which prints
+        // "Hole clearance violation (board setup constraints hole clearance
+        // 0.2500 mm; actual 0.2250 mm)":
+        //   * a NETLESS pad is a participant -- netless-hole vs netless-pad and
+        //     netted-hole vs netless-pad both report, so the query must not
+        //     require a net on either side;
+        //   * SAME-net copper is exempt (a 0.20 mm gap produced no row when the
+        //     hole and the copper shared a net);
+        //   * the tolerance is a FIXED 500 nm, NOT max_error: at a 0.30 floor
+        //     0.2995 passes and 0.299 reports, and that boundary did not move
+        //     when max_error went from 0.005 to 0.02.
+        // Pours are skipped -- a fill is recomputed around committed copper
+        // (PlaneZone::refill), so charging a hole against the fill snapshot
+        // would report a state the re-pour removes.
+        if (board.defaults.min_hole_clearance_nm > 0) {
+            const Coord floor_nm = board.defaults.min_hole_clearance_nm;
+            constexpr Coord kHoleClearTol = 500;  // KiCad's fixed tolerance
+            const double need = static_cast<double>(floor_nm - kHoleClearTol);
+            for (const auto& h : holes) {
+                const double hole_r = static_cast<double>(h.d) / 2.0;
+                // A pad's own land surrounds its hole, so it can never be the
+                // foreign copper that hole violates. Terminals are fanned one
+                // per copper layer, so identity is (component, pin, position),
+                // not the Terminal pointer.
+                auto is_own_pad = [&](const Element& e) {
+                    if (h.term == nullptr || e.term == nullptr) return false;
+                    return e.term->component == h.term->component &&
+                           e.term->pin == h.term->pin &&
+                           e.term->pos.x == h.term->pos.x &&
+                           e.term->pos.y == h.term->pos.y;
+                };
+                auto reaches_hole = [&](const Element& e) {
+                    if (h.all_layers) return true;
+                    const LayerId lo = e.kind == Element::Kind::kVia ? e.lo : e.layer;
+                    const LayerId hi = e.kind == Element::Kind::kVia ? e.hi : e.layer;
+                    return conn::span_overlap(h.lo, h.hi, lo, hi);
+                };
+                const Coord reach = h.d / 2 + floor_nm + 1;
+                const Rect probe =
+                    Rect::from_points(Point{h.pos.x - reach, h.pos.y - reach},
+                                     Point{h.pos.x + reach, h.pos.y + reach});
+                for (int ei : index.query(probe)) {
+                    const Element& e = elems[static_cast<std::size_t>(ei)];
+                    if (e.kind == Element::Kind::kPlane) continue;  // derived fill
+                    if (e.refill) continue;
+                    if (h.net >= 0 && h.net == e.net) continue;  // same net: exempt
+                    if (is_own_pad(e)) continue;
+                    if (!reaches_hole(e)) continue;
+                    double d = point_to_elem(e, h.pos) - hole_r;
+                    if (d < 0.0) d = 0.0;
+                    if (d + 1.0 >= need) continue;
+                    const char* kind = e.kind == Element::Kind::kTrace ? "trace"
+                                     : e.kind == Element::Kind::kVia   ? "via"
+                                                                       : "pad";
+                    const NetInfo* en = board.find_net(e.net);
+                    emit("hole_clearance", "min_hole_clearance",
+                         h.what + " hole is " + mm3(d / 1e6) + "mm from " + kind +
+                             " copper [" + (en ? en->name : std::string("<no net>")) +
+                             "], below board floor " + mm3(nm_to_mm(floor_nm)) + "mm",
+                         h.pos, e.layer, h.net);
+                    break;  // one report per hole keeps the count meaningful
+                }
+            }
+        }
+    }
+
+    // ---- min_copper_edge_clearance ----
+    // Imported into BoardDefaults and read by nobody, so `router verify` said
+    // "PASS: connected, legal" on copper KiCad rejects with "Board edge
+    // clearance violation (board setup constraints edge clearance 0.5000 mm;
+    // actual 0.1000 mm)". Measured semantics, kicad-cli 9.0.7:
+    //   * participants: tracks, vias and pads, INCLUDING netless pads;
+    //   * reference surface: the Edge.Cuts CENTRELINE -- the 0.05 mm stroke is
+    //     not subtracted (a trace 0.10 mm from the line reports actual 0.1000);
+    //   * tolerance: EXACT. 0.4999 fails a 0.5000 floor and 0.5000 passes; the
+    //     boundary did not move when max_error rose from 0.005 to 0.02.
+    // Pour fills are skipped: KiCad reported nothing for a zone 1 mm inside the
+    // border, and a fill is recomputed around the copper we commit anyway.
+    if (board.defaults.min_copper_edge_clearance_nm > 0 && !board.outline.empty()) {
+        const Coord floor_nm = board.defaults.min_copper_edge_clearance_nm;
+        constexpr double kPi = padgeom_detail::kPi;
+        // Flatten the declared Edge.Cuts records into polylines (nm). Arcs are
+        // sampled through their own start/mid/end: a chord would sit inside the
+        // real keepout at a rounded corner and under-report the gap.
+        std::vector<std::vector<Point>> edge_polys;
+        auto arc_points = [&](const OutlineRecord& r) {
+            std::vector<Point> pts;
+            pts.push_back(r.a);
+            const double ax = static_cast<double>(r.a.x), ay = static_cast<double>(r.a.y);
+            const double bx = static_cast<double>(r.mid.x), by = static_cast<double>(r.mid.y);
+            const double cx = static_cast<double>(r.b.x), cy = static_cast<double>(r.b.y);
+            const double det = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+            if (std::fabs(det) < 1e-9) {
+                pts.push_back(r.b);
+                return pts;
+            }
+            const double a2 = ax * ax + ay * ay, b2 = bx * bx + by * by,
+                         c2 = cx * cx + cy * cy;
+            const double ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / det;
+            const double uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / det;
+            const double rad = std::hypot(ax - ux, ay - uy);
+            if (rad <= 0.0) {
+                pts.push_back(r.b);
+                return pts;
+            }
+            auto norm = [](double t) {
+                while (t < 0.0) t += 2.0 * kPi;
+                while (t >= 2.0 * kPi) t -= 2.0 * kPi;
+                return t;
+            };
+            const double a0 = norm(std::atan2(ay - uy, ax - ux));
+            const double am = norm(std::atan2(by - uy, bx - ux));
+            const double a1 = norm(std::atan2(cy - uy, cx - ux));
+            double sweep = norm(a1 - a0);
+            if (norm(am - a0) > sweep) sweep -= 2.0 * kPi;
+            const int steps =
+                std::max(2, static_cast<int>(std::fabs(sweep) * rad / 25000.0));
+            for (int i = 1; i <= steps; ++i) {
+                const double t = a0 + sweep * (static_cast<double>(i) / steps);
+                pts.push_back(Point{
+                    static_cast<Coord>(std::llround(ux + rad * std::cos(t))),
+                    static_cast<Coord>(std::llround(uy + rad * std::sin(t)))});
+            }
+            return pts;
+        };
+        for (const auto& r : board.outline) {
+            switch (r.kind) {
+                case OutlineRecord::kLine:
+                    edge_polys.push_back({r.a, r.b});
+                    break;
+                case OutlineRecord::kRect: {
+                    const Coord x1 = std::min(r.a.x, r.b.x), x2 = std::max(r.a.x, r.b.x);
+                    const Coord y1 = std::min(r.a.y, r.b.y), y2 = std::max(r.a.y, r.b.y);
+                    edge_polys.push_back(
+                        {Point{x1, y1}, Point{x2, y1}, Point{x2, y2}, Point{x1, y2},
+                         Point{x1, y1}});
+                    break;
+                }
+                case OutlineRecord::kCircle: {
+                    const int steps = 64;
+                    std::vector<Point> ring;
+                    ring.reserve(static_cast<std::size_t>(steps) + 1);
+                    for (int i = 0; i <= steps; ++i) {
+                        const double t = 2.0 * kPi * i / steps;
+                        ring.push_back(Point{
+                            static_cast<Coord>(std::llround(r.a.x + r.radius * std::cos(t))),
+                            static_cast<Coord>(std::llround(r.a.y + r.radius * std::sin(t)))});
+                    }
+                    edge_polys.push_back(std::move(ring));
+                    break;
+                }
+                case OutlineRecord::kArc:
+                    edge_polys.push_back(arc_points(r));
+                    break;
+                case OutlineRecord::kPoly:
+                    if (r.pts.size() >= 2) edge_polys.push_back(r.pts);
+                    break;
+            }
+        }
+        if (!edge_polys.empty()) {
+            auto dist_to_edge = [&](double px, double py) {
+                double best = 1e30;
+                for (const auto& poly : edge_polys) {
+                    if (poly.size() < 2) continue;
+                    for (std::size_t i = 0; i + 1 < poly.size(); ++i)
+                        best = std::min(best, padgeom_detail::point_seg_dist(
+                                                  px, py,
+                                                  static_cast<double>(poly[i].x),
+                                                  static_cast<double>(poly[i].y),
+                                                  static_cast<double>(poly[i + 1].x),
+                                                  static_cast<double>(poly[i + 1].y)));
+                }
+                return best;
+            };
+            // Cheap reject. It must be a SEGMENT-to-box test, not vertex
+            // containment: a trace running parallel to an edge sits within the
+            // floor of that edge while both of the edge's endpoints are far
+            // away, so a vertex test silently skipped every parallel segment
+            // (measured: e2_trace_gap0499 reported nothing). Comparing each edge
+            // segment's box, grown by the floor, against the copper's box is
+            // conservative in the right direction -- it can only include more.
+            auto far_from_edge = [&](const Rect& r) {
+                const Rect grown = r.expanded(floor_nm + 1);
+                for (const auto& poly : edge_polys) {
+                    for (std::size_t i = 0; i + 1 < poly.size(); ++i) {
+                        if (grown.intersects(
+                                Rect::from_points(poly[i], poly[i + 1])))
+                            return false;
+                    }
+                }
+                return true;
+            };
+            for (const auto& t : board.traces) {
+                if (far_from_edge(t.segment().bounds().expanded(t.width_nm / 2 + 1)))
+                    continue;
+                // Sample the centreline: the minimum of a segment against a
+                // polygon is not always at an endpoint, and a 0.25 mm step
+                // cannot skip a violation of a 0.1-0.5 mm floor.
+                const double len = std::hypot(static_cast<double>(t.b.x - t.a.x),
+                                              static_cast<double>(t.b.y - t.a.y));
+                const int steps = std::max(1, static_cast<int>(len / 250000.0));
+                double gap = 1e30;
+                for (int i = 0; i <= steps; ++i) {
+                    const double f = static_cast<double>(i) / steps;
+                    gap = std::min(gap, dist_to_edge(
+                                            static_cast<double>(t.a.x) + (t.b.x - t.a.x) * f,
+                                            static_cast<double>(t.a.y) + (t.b.y - t.a.y) * f));
+                }
+                gap -= static_cast<double>(t.width_nm) / 2.0;
+                if (gap + 1.0 >= static_cast<double>(floor_nm)) continue;
+                const NetInfo* n = board.find_net(t.net);
+                emit("copper_edge_clearance", "min_copper_edge_clearance",
+                     "trace copper is " + mm3(std::max(0.0, gap) / 1e6) +
+                         "mm from the board edge, below board floor " +
+                         mm3(nm_to_mm(floor_nm)) + "mm (" +
+                         (n ? n->name : std::string("<no net>")) + ")",
+                     t.a, t.layer, t.net);
+            }
+            for (const auto& v : board.vias) {
+                const double gap = dist_to_edge(static_cast<double>(v.pos.x),
+                                                static_cast<double>(v.pos.y)) -
+                                   static_cast<double>(v.outer_d_nm) / 2.0;
+                if (gap + 1.0 >= static_cast<double>(floor_nm)) continue;
+                const NetInfo* n = board.find_net(v.net);
+                emit("copper_edge_clearance", "min_copper_edge_clearance",
+                     "via copper is " + mm3(std::max(0.0, gap) / 1e6) +
+                         "mm from the board edge, below board floor " +
+                         mm3(nm_to_mm(floor_nm)) + "mm (" +
+                         (n ? n->name : std::string("<no net>")) + ")",
+                     v.pos, v.top_layer, v.net);
+            }
+            // Distance from a pad's COPPER (not its centre) to the edge. The
+            // first version passed the pad centre as both endpoints of a
+            // degenerate segment, which returns 0 by construction and made every
+            // pad in the corner read "0.0000mm from the board edge" -- KiCad
+            // reported nothing for that pad. pad_seg_dist folds the pad's own
+            // corner radius, so the minimum over edge segments is the real gap.
+            auto pad_edge_dist = [&](const Terminal& t) {
+                double best = 1e30;
+                for (const auto& poly : edge_polys) {
+                    if (poly.size() < 2) continue;
+                    for (std::size_t i = 0; i + 1 < poly.size(); ++i)
+                        best = std::min(best, pad_seg_dist(
+                                                  t, static_cast<double>(poly[i].x),
+                                                  static_cast<double>(poly[i].y),
+                                                  static_cast<double>(poly[i + 1].x),
+                                                  static_cast<double>(poly[i + 1].y)));
+                }
+                return best;
+            };
+            auto check_pad = [&](const Terminal& t, bool netless) {
+                if (far_from_edge(t.pad_rect())) return;
+                const double d = pad_edge_dist(t);
+                if (d + 1.0 >= static_cast<double>(floor_nm)) return;
+                emit("copper_edge_clearance", "min_copper_edge_clearance",
+                     "pad " + t.component + "." + t.pin + (netless ? " (no net)" : "") +
+                         " copper is " + mm3(d / 1e6) +
+                         "mm from the board edge, below board floor " +
+                         mm3(nm_to_mm(floor_nm)) + "mm",
+                     t.pos, t.layer, t.net);
+            };
+            for (const auto& t : board.terminals) check_pad(t, false);
+            for (const auto& t : board.mechanical_pads) check_pad(t, true);
         }
     }
 

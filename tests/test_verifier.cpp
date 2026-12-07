@@ -2,6 +2,8 @@
 
 #include "router/verifier.h"
 
+#include <cstdio>
+
 using namespace copperline;
 using namespace copperline::test;
 
@@ -544,4 +546,186 @@ CT_TEST(wide_trace_copper_reaches_pour_off_its_centreline) {
     for (const auto& n : vn.island_nets)
         if (n.net == 0 && n.island_count >= 2) broken = true;
     CT_CHECK(broken);
+}
+
+namespace {
+
+// A board with one drilled pad (PAD_A, net A) and one foreign trace, plus an
+// optional square outline. Crafted so the hole-edge gap and the copper-edge gap
+// are exact multiples of 0.025 mm, matching the kicad-cli oracle cases.
+Board hole_clearance_board(double trace_gap_mm, NetId trace_net) {
+    Board b = base_2layer(20.0, 20.0);
+    b.nets.push_back(make_net(0, "A"));
+    b.nets.push_back(make_net(1, "B"));
+    add_terminal(b, 0, 5.0, 10.0, 0, 1.0, "J1", "1");
+    // add_terminal pushes in order, so the pad it just appended is last.
+    Terminal& pad = b.terminals.back();
+    pad.hole_d_nm = mm_to_nm(0.8);
+    // Foreign trace parallel to the pad at the requested hole-edge gap.
+    const double y = 10.0 + 0.4 + 0.1 + trace_gap_mm;  // hole radius + trace half-width + gap
+    // Span the hole's own x range: the query probes only (hole radius + floor)
+    // around the hole, so a trace starting 3 mm away would never be seen.
+    b.traces.push_back({trace_net, 0, {mm_to_nm(3.0), mm_to_nm(y)},
+                        {mm_to_nm(7.0), mm_to_nm(y)}, mm_to_nm(0.2)});
+    return b;
+}
+
+}  // namespace
+
+CT_TEST(hole_clearance_matches_kicad_oracle) {
+    // Oracle (kicad-cli 9.0.7, bench/out/_rules2/n4): a 0.8 mm hole with its
+    // edge 0.2250 mm from a foreign trace reports
+    // "Hole clearance violation (board clearance 0.2500 mm; actual 0.2250 mm)".
+    // 0.2000 mm reports too; a hole 0.20 from its OWN net does not.
+    {
+        Board b = hole_clearance_board(0.225, 1);
+        b.defaults.min_hole_clearance_nm = mm_to_nm(0.25);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_hole_clearance") ++n;
+        CT_CHECK(n == 1);
+    }
+    {
+        Board b = hole_clearance_board(0.200, 1);
+        b.defaults.min_hole_clearance_nm = mm_to_nm(0.25);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_hole_clearance") ++n;
+        CT_CHECK(n == 1);
+    }
+    {
+        // Same geometry, but the trace belongs to the hole's own net: KiCad
+        // reported nothing for this case, so we must report nothing either.
+        Board b = hole_clearance_board(0.200, 0);
+        b.defaults.min_hole_clearance_nm = mm_to_nm(0.25);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_hole_clearance") ++n;
+        CT_CHECK(n == 0);
+    }
+    {
+        // The tolerance is KiCad's fixed 500 nm, not max_error: at a 0.30 floor
+        // 0.2995 passes and 0.299 reports (bench/out/_rules2/tol_*).
+        Board b = hole_clearance_board(0.2995, 1);
+        b.defaults.min_hole_clearance_nm = mm_to_nm(0.30);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_hole_clearance") ++n;
+        CT_CHECK(n == 0);
+        Board c = hole_clearance_board(0.299, 1);
+        c.defaults.min_hole_clearance_nm = mm_to_nm(0.30);
+        RuleResolver r2 = RuleResolver::defaults_for(c);
+        ElectricalContext ctx2;
+        VerifyResult vr2 = BoardVerifier().verify(c, r2, ctx2);
+        int m = 0;
+        for (const auto& v : vr2.violations)
+            if (v.rule == "min_hole_clearance") ++m;
+        CT_CHECK(m == 1);
+    }
+}
+
+CT_TEST(copper_edge_clearance_matches_kicad_oracle) {
+    // Oracle (kicad-cli 9.0.7, bench/out/_rules2/e*): the reference surface is
+    // the Edge.Cuts CENTRELINE and the comparison is exact -- a trace 0.4999 mm
+    // from the line fails a 0.5000 floor while 0.5000 passes.
+    auto edge_board = [](double gap_mm) {
+        Board b = base_2layer(20.0, 20.0);
+        b.nets.push_back(make_net(0, "A"));
+        b.outline.push_back({OutlineRecord::kLine, {0, 0}, {0, mm_to_nm(20.0)}});
+        b.outline.push_back({OutlineRecord::kLine, {0, mm_to_nm(20.0)},
+                             {mm_to_nm(20.0), mm_to_nm(20.0)}});
+        b.outline.push_back({OutlineRecord::kLine, {mm_to_nm(20.0), mm_to_nm(20.0)},
+                             {mm_to_nm(20.0), 0}});
+        b.outline.push_back({OutlineRecord::kLine, {mm_to_nm(20.0), 0}, {0, 0}});
+        // Horizontal trace parallel to the left edge, half-width 0.125.
+        const double x = gap_mm + 0.125;
+        b.traces.push_back({0, 0, {mm_to_nm(x), mm_to_nm(5.0)},
+                            {mm_to_nm(x), mm_to_nm(15.0)}, mm_to_nm(0.25)});
+        // Small pads: a default 0.5 mm pad at x = gap + 0.125 would reach
+        // within 0.375 mm of the border and violate on its own.
+        add_terminal(b, 0, x, 5.0, 0, 0.1);
+        add_terminal(b, 0, x, 15.0, 0, 0.1);
+        return b;
+    };
+    {
+        Board b = edge_board(0.5000);
+        b.defaults.min_copper_edge_clearance_nm = mm_to_nm(0.5);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_copper_edge_clearance") ++n;
+        CT_CHECK(n == 0);
+    }
+    {
+        Board b = edge_board(0.4999);
+        b.defaults.min_copper_edge_clearance_nm = mm_to_nm(0.5);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_copper_edge_clearance") ++n;
+        CT_CHECK(n == 1);
+    }
+    {
+        // A netless pad in the corner is a participant too (oracle e4).
+        Board b = base_2layer(20.0, 20.0);
+        b.nets.push_back(make_net(0, "A"));
+        b.outline.push_back({OutlineRecord::kLine, {0, 0}, {0, mm_to_nm(20.0)}});
+        b.outline.push_back({OutlineRecord::kLine, {0, mm_to_nm(20.0)},
+                             {mm_to_nm(20.0), mm_to_nm(20.0)}});
+        b.outline.push_back({OutlineRecord::kLine, {mm_to_nm(20.0), mm_to_nm(20.0)},
+                             {mm_to_nm(20.0), 0}});
+        b.outline.push_back({OutlineRecord::kLine, {mm_to_nm(20.0), 0}, {0, 0}});
+        Terminal t;
+        t.id = 900;
+        t.net = -1;
+        // Copper reaches 0.25 mm from the border (oracle e4 actual value), so a
+        // 0.5 mm floor must report it.
+        t.pos = {mm_to_nm(0.75), mm_to_nm(10.0)};
+        t.layer = 0;
+        t.pad_w_nm = mm_to_nm(1.0);
+        t.pad_h_nm = mm_to_nm(1.0);
+        t.shape = PadShape::kRect;
+        t.component = "NP";
+        t.pin = "1";
+        b.mechanical_pads.push_back(t);
+        b.defaults.min_copper_edge_clearance_nm = mm_to_nm(0.5);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_copper_edge_clearance") ++n;
+        CT_CHECK(n == 1);  // 0.25 mm copper to border, floor 0.5's copper
+    }
+    {
+        // A pour 1 mm inside the border is NOT a violation (oracle e7): a fill
+        // is recomputed around the copper we commit.
+        Board b = base_2layer(20.0, 20.0);
+        b.nets.push_back(make_net(0, "A"));
+        b.outline.push_back({OutlineRecord::kLine, {0, 0}, {0, mm_to_nm(20.0)}});
+        b.defaults.min_copper_edge_clearance_nm = mm_to_nm(0.5);
+        RuleResolver r = RuleResolver::defaults_for(b);
+        ElectricalContext ctx;
+        VerifyResult vr = BoardVerifier().verify(b, r, ctx);
+        int n = 0;
+        for (const auto& v : vr.violations)
+            if (v.rule == "min_copper_edge_clearance") ++n;
+        CT_CHECK(n == 0);
+    }
 }
