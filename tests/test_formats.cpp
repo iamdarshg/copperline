@@ -2532,4 +2532,72 @@ CT_TEST(kicad_nonplated_hole_exports_as_npth) {
     CT_CHECK(re.board.terminals.size() == ir.board.terminals.size());
 }
 
+// Issue #66: KiCad writes a SLOTTED thru-hole drill as `(drill oval <w> <h>)`.
+// The importer kept only the first dimension and the writer emitted a circular
+// hole, so `(drill oval 0.8 1.2)` exported as `(drill 0.8)` -- the slot length
+// and shape silently gone, which makes connector and mechanical pads
+// unbuildable even though the barrel itself survives.
+CT_TEST(kicad_oval_drill_roundtrips_as_a_slot) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"SIG\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Test:Conn\" (layer \"F.Cu\") (at 6 10)\n"
+        "    (property \"Reference\" \"J1\" (at 0 0 0))\n"
+        "    (pad \"1\" thru_hole oval (at 0 0) (size 1.6 2.2)\n"
+        "         (drill oval 0.8 1.2) (net 1 \"SIG\") (layers \"*.Cu\" \"*.Mask\"))\n"
+        "  )\n"
+        "  (footprint \"Test:Conn\" (layer \"F.Cu\") (at 14 10)\n"
+        "    (property \"Reference\" \"J2\" (at 0 0 0))\n"
+        "    (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6)\n"
+        "         (drill 0.8) (net 1 \"SIG\") (layers \"*.Cu\" \"*.Mask\"))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "slot.kicad_pcb");
+    // The slot is modelled: barrel width in hole_d, second dimension in hole_h.
+    const Terminal* slot = nullptr;
+    const Terminal* round = nullptr;
+    for (const auto& t : ir.board.terminals) {
+        if (t.component == "J1") slot = &t;
+        if (t.component == "J2") round = &t;
+    }
+    CT_CHECK(slot != nullptr);
+    CT_CHECK(round != nullptr);
+    if (slot != nullptr) {
+        CT_CHECK(slot->hole_is_slot);
+        CT_CHECK(slot->hole_d_nm == mm_to_nm(0.8));
+        CT_CHECK(slot->hole_h_nm == mm_to_nm(1.2));
+    }
+    if (round != nullptr) {
+        CT_CHECK(!round->hole_is_slot);
+        CT_CHECK(round->hole_d_nm == mm_to_nm(0.8));
+    }
+
+    // And it survives the writer: an oval drill must come back as a slot, and a
+    // round drill must stay `(drill 0.8)` rather than gaining dimensions.
+    const std::string text = board_to_kicad_pcb(ir.board);
+    CT_CHECK(text.find("(drill oval 0.800000 1.200000)") != std::string::npos);
+    CT_CHECK(text.find("(drill 0.800000)") != std::string::npos);
+    // The plated through-hole must stay exposed through the mask.
+    CT_CHECK(text.find("\"*.Mask\"") != std::string::npos);
+
+    // Round-trip: re-importing the export keeps the slot intact.
+    ImportResult re = kicad.import_text(text, "slot_rt.kicad_pcb");
+    bool saw_slot = false;
+    for (const auto& t : re.board.terminals) {
+        if (t.component == "J1" && t.hole_is_slot && t.hole_h_nm == mm_to_nm(1.2))
+            saw_slot = true;
+    }
+    CT_CHECK(saw_slot);
+}
+
 int main() { return copperline::test::run_all_tests(); }

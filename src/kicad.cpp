@@ -94,6 +94,10 @@ struct PendingPad {
     // Issue #65: `(drill 0.8)` / `(drill oval 0.8 1.2)`. Without this the writer
     // emitted thru_hole pads with no hole at all.
     double drill_mm = 0.0;
+    // Issue #66: `(drill oval w h)` is a SLOT. Keep the second dimension and the
+    // shape so the writer reproduces it instead of emitting a circular hole.
+    double drill_h_mm = 0.0;
+    bool drill_slot = false;
 };
 
 // Memory bound (router <= 2048MB total): copper-zone polygons are capped;
@@ -369,13 +373,26 @@ class KicadImport {
         }
         if (const SexprNode* drill = pad->find_child("drill")) {
             auto v = tail_atoms(drill);
-            // `(drill 0.8)`, `(drill oval 0.8 1.2)`; ignore the oval keyword.
+            // Issue #66: `(drill 0.8)` is a round hole; `(drill oval 0.8 1.2)`
+            // is a SLOT, which the previous code silently flattened to its first
+            // dimension. Collect every numeric token and whether the `oval`
+            // keyword is present, so the writer can reproduce the slot.
+            bool slot = false;
+            std::vector<double> dims;
             for (const auto& a : v) {
+                if (a == "oval") {
+                    slot = true;
+                    continue;
+                }
                 if (is_integer_atom(a) || (!a.empty() && (std::isdigit((unsigned char)a[0]) ||
                                                           a[0] == '-' || a[0] == '.'))) {
-                    p.drill_mm = num(a, "pad drill");
-                    break;
+                    dims.push_back(num(a, "pad drill"));
                 }
+            }
+            if (!dims.empty()) {
+                p.drill_mm = dims[0];
+                p.drill_slot = slot && dims.size() > 1 && dims[1] != dims[0];
+                p.drill_h_mm = dims.size() > 1 ? dims[1] : dims[0];
             }
         }
         if (const SexprNode* net = pad->find_child("net")) {
@@ -542,6 +559,10 @@ class KicadImport {
             t.rotation_deg = pad_rot;
             t.corner_r_nm = corner_r;
             t.hole_d_nm = mm_to_nm(p.drill_mm);
+            // Issue #66: carry the slot shape and its second dimension so the
+            // writer emits `(drill oval w h)` rather than a circular hole.
+            t.hole_is_slot = p.drill_slot;
+            t.hole_h_nm = p.drill_slot ? mm_to_nm(p.drill_h_mm) : t.hole_d_nm;
             t.component = ref;
             t.pin = p.number;
             if (mechanical) {

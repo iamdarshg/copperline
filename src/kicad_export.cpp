@@ -180,6 +180,10 @@ std::string board_to_kicad_pcb(const Board& board) {
             double rot = 0.0;
             Coord corner_r = 0;
             Coord hole = 0;  // Issue #65: drill diameter for thru-hole pads
+            // Issue #66: slot shape + second dimension, so an oval drill is not
+            // flattened to a circle on the way out.
+            Coord hole_h = 0;
+            bool hole_is_slot = false;
             std::vector<LayerId> layers;
         };
         std::vector<Merged> merged;
@@ -206,7 +210,8 @@ std::string board_to_kicad_pcb(const Board& board) {
                 if (m.pin == pin_key(t) && m.pos == t->pos && m.w == t->pad_w_nm &&
                     m.h == t->pad_h_nm && m.shape == t->shape &&
                     m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm &&
-                    m.hole == t->hole_d_nm) {
+                    m.hole == t->hole_d_nm && m.hole_is_slot == t->hole_is_slot &&
+                    m.hole_h == t->hole_h_nm) {
                     if (std::find(m.layers.begin(), m.layers.end(), t->layer) ==
                         m.layers.end())
                         m.layers.push_back(t->layer);
@@ -225,6 +230,9 @@ std::string board_to_kicad_pcb(const Board& board) {
                 m.rot = t->rotation_deg;
                 m.corner_r = t->corner_r_nm;
                 m.hole = t->hole_d_nm;
+                // Issue #66: the barrel width alone cannot express a slot.
+                m.hole_h = t->hole_h_nm;
+                m.hole_is_slot = t->hole_is_slot;
                 m.layers.push_back(t->layer);
                 merged.push_back(m);
             }
@@ -271,8 +279,18 @@ std::string board_to_kicad_pcb(const Board& board) {
             }
             // Issue #65: a thru-hole pad MUST carry its drill or KiCad rejects
             // the padstack ("PTH pad hole size must be larger than 0.000004 mm").
+            // Issue #66: a slotted drill must be written back as
+            // `(drill oval <w> <h>)`. Emitting the flattened `(drill <w>)`
+            // silently converted every oval slot to a round hole, losing the
+            // slot length and making connector/mechanical pads unbuildable.
             std::string drill_atom;
-            if (m.hole > 0) drill_atom = " (drill " + std::string(mm_str(m.hole)) + ")";
+            if (m.hole > 0) {
+                if (m.hole_is_slot && m.hole_h > 0 && m.hole_h != m.hole)
+                    drill_atom = " (drill oval " + std::string(mm_str(m.hole)) + " " +
+                                 std::string(mm_str(m.hole_h)) + ")";
+                else
+                    drill_atom = " (drill " + std::string(mm_str(m.hole)) + ")";
+            }
             std::string pad_name = m.pin;
             if (pad_name.empty()) pad_name = "P" + std::to_string(++anon_seen[""]);
             double px = nm_to_mm(m.pos.x - org.x), py = nm_to_mm(m.pos.y - org.y);
@@ -359,6 +377,11 @@ std::string board_to_kicad_pcb(const Board& board) {
                 } else {
                     for (LayerId l : m.layers) os << " \"" << esc(layer_of(l)) << "\"";
                 }
+                // A plated through-hole pad is exposed on both sides, and KiCad
+                // writes `"*.Mask"` for it. Omitting the mask layer left the pad
+                // covered by solder mask, which is not manufacturable for a
+                // connector pin and is not what the input declared.
+                if (all_layers || m.layers.size() > 1) os << " \"*.Mask\"";
                 os << ")" << net_atom << " (uuid \"" << item_uuid(tstamp++) << "\"))\n";
             } else {
                 std::string ln = layer_of(m.layers.front());

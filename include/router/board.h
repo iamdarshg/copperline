@@ -90,6 +90,17 @@ struct Terminal {
     // "min hole 0.1000 mm; actual 0.0000 mm" (drill_out_of_range) -- 46 errors
     // on the issue #65 board alone. 0 means "no hole" and stays SMD.
     Coord hole_d_nm = 0;
+    // Issue #66: a thru-hole pad's drill may be a SLOT, written by KiCad as
+    // `(drill oval <w> <h>)`. hole_d_nm keeps the first dimension (the barrel
+    // width) so every existing clearance/hole check keeps its meaning, and the
+    // extra dimension plus the shape flag are carried separately so the writer
+    // can reproduce the slot instead of emitting a circular hole.
+    //
+    // Without this a `(drill oval 0.8 1.2)` pad exported as `(drill 0.8)`: the
+    // slot length and its orientation are gone, which makes connector and
+    // mechanical pads unbuildable even though the barrel itself survives.
+    bool hole_is_slot = false;   // true when the authored drill was `oval`
+    Coord hole_h_nm = 0;         // second dimension; equals hole_d_nm when round
     // Conservative axis-aligned bounding box of the true shape (broadphase
     // and legacy callers). Shape starts at the centre; rotation-aware.
     Rect pad_rect() const;
