@@ -1820,6 +1820,11 @@ CT_TEST(kicad_same_net_zone_islands_group_into_one_zone) {
     };
     // Exactly two zones: one for (GND, F.Cu), one for (GND, B.Cu).
     CT_CHECK(count("(zone (net") == 2);
+    // A single-layer copper zone uses the SINGULAR `(layer ...)`. KiCad reserves
+    // `(layers ...)` for multi-layer zones; the plural form on a one-layer pour
+    // is not what KiCad or this importer writes for authored copper.
+    CT_CHECK(count("(zone (net 1) (net_name \"GND\") (layer \"") == 2);
+    CT_CHECK(count("(zone (net 1) (net_name \"GND\") (layers \"") == 0);
     // All four fill islands survive as fills -- grouping must not drop copper.
     CT_CHECK(count("(filled_polygon") == 4);
     // Round-trip: still four plane islands after re-import (the importer splits

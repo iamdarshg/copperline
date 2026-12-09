@@ -533,7 +533,21 @@ std::string board_to_kicad_pcb(const Board& board) {
         for (const PlaneZone* z : group)
             if (z->poly.size() >= 3) islands.push_back(z);
         if (islands.empty()) continue;
-        os << "  (zone (net " << nnum << ") (net_name \"" << esc(nname) << "\") (layers \""
+        // KiCad writes a single-layer copper zone with the SINGULAR `(layer ...)`
+        // and reserves `(layers ...)` for multi-layer zones. Emitting
+        // `(layers "F.Cu")` for a one-layer pour makes KiCad read it as a
+        // multi-layer zone, and its fill/connectivity handling differs enough to
+        // change which copper is considered connected.
+        //
+        // Measured on esc-console with a pure import->export round trip and ZERO
+        // routing (`route --timeout 1`): segments 3334, vias 340, zones 7 and
+        // fills 48 all round-tripped intact, yet kicad-cli went from 68
+        // unconnected items to 80, entirely on the plane nets
+        // (+3V3_REF_A 9 -> 15, AGND 6 -> 12), and the new opens were
+        // track-to-pad and track-to-track -- i.e. pour contact lost around the
+        // very tracks the input had routed. Input used `(layer ...)` 7/7; the
+        // export used `(layers ...)` 7/7.
+        os << "  (zone (net " << nnum << ") (net_name \"" << esc(nname) << "\") (layer \""
            << esc(layer_of(z0->layer)) << "\") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
         os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n";
