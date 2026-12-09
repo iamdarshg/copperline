@@ -503,23 +503,50 @@ std::string board_to_kicad_pcb(const Board& board) {
     for (const auto& z : board.planes) planes.push_back(&z);
     std::sort(planes.begin(), planes.end(),
               [](const PlaneZone* a, const PlaneZone* b) { return a->id < b->id; });
-    for (const PlaneZone* z : planes) {
-        auto nit = net_num.find(z->net);
+    // Group fill islands back into ONE `(zone ...)` per (net, layer).
+    //
+    // The importer creates a PlaneZone per `(filled_polygon ...)`, which is the
+    // wrong granularity for the WRITER: one authored KiCad zone can pour into
+    // several disconnected islands, and emitting one `(zone ...)` per island
+    // multiplies the authored zones. Measured on esc-power (revc8_r6_4mil):
+    // 39 authored zones carrying 70 fill islands were re-exported as 70 zones,
+    // and because neither this writer nor the importer carries the zone
+    // `priority`, every copy landed at KiCad's implicit priority 0. Same-net
+    // zones at equal priority that overlap are a hard DRC error, so the board
+    // came back with 10 `zones_intersect` errors it never had:
+    //   "Copper zones intersect (intersecting zones must have distinct priorities)"
+    // Grouping by (net, layer) and writing each island as a separate
+    // `filled_polygon` inside a single zone reproduces the authored structure,
+    // so the duplicates -- and the priority collision with them -- disappear.
+    std::map<std::pair<NetId, LayerId>, std::vector<const PlaneZone*>> zone_groups;
+    for (const PlaneZone* z : planes) zone_groups[{z->net, z->layer}].push_back(z);
+    for (const auto& kv : zone_groups) {
+        const std::vector<const PlaneZone*>& group = kv.second;
+        const PlaneZone* z0 = group.front();
+        auto nit = net_num.find(z0->net);
         int nnum = nit == net_num.end() ? 0 : nit->second;
-        const NetInfo* ni = board.find_net(z->net);
+        const NetInfo* ni = board.find_net(z0->net);
         std::string nname = ni ? ni->name : "";
-        if (z->poly.size() < 3 || nnum == 0) continue;  // never emit net-less copper
+        if (nnum == 0) continue;  // never emit net-less copper
+        // Drop degenerate islands; a group with none left emits no zone.
+        std::vector<const PlaneZone*> islands;
+        for (const PlaneZone* z : group)
+            if (z->poly.size() >= 3) islands.push_back(z);
+        if (islands.empty()) continue;
         os << "  (zone (net " << nnum << ") (net_name \"" << esc(nname) << "\") (layers \""
-           << esc(layer_of(z->layer)) << "\") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
+           << esc(layer_of(z0->layer)) << "\") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
         os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n";
+        // The outline is the first island; the rest are pure fill islands.
         os << "    (polygon (pts";
-        for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
+        for (const auto& p : islands.front()->poly)
+            os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
         os << "))\n";
-        // The fill is written verbatim, which means this board is exported in
-        // the same state every KiCad board is in between routing and filling:
-        // the pour polygon is correct, the fill geometry is the pre-routing
-        // snapshot. That is deliberate.
+        // One `filled_polygon` per island, all inside the single zone. The fill
+        // is written verbatim, which means this board is exported in the same
+        // state every KiCad board is in between routing and filling: the pour
+        // polygon is correct, the fill geometry is the pre-routing snapshot.
+        // That is deliberate.
         //
         // NOT writing it is worse, and I tried it: `KicadPcbImporter` only
         // creates a PlaneZone for a zone that carries a `filled_polygon`, so
@@ -532,9 +559,12 @@ std::string board_to_kicad_pcb(const Board& board) {
         // fabricating, exactly as for any routed board. That refill is what
         // recomputes the copper around the traces this router committed, which
         // is precisely the semantic `PlaneZone::refill` records.
-        os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
-        for (const auto& p : z->poly) os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
-        os << "))\n";
+        for (const PlaneZone* z : islands) {
+            os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
+            for (const auto& p : z->poly)
+                os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
+            os << "))\n";
+        }
         os << "  )\n";
     }
 

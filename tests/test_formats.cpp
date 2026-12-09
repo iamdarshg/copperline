@@ -1741,6 +1741,69 @@ CT_TEST(kicad_zone_roundtrip_preserves_pour) {
     CT_CHECK(re.board.planes[0].layer == ir.board.planes[0].layer);
 }
 
+// One authored KiCad zone can pour into several disconnected fill islands, and
+// the importer models each `(filled_polygon ...)` as its own PlaneZone. The
+// WRITER must therefore group same-net/same-layer islands back into a single
+// `(zone ...)`; emitting one zone per island multiplies the authored zones.
+//
+// Measured on esc-power (revc8_r6_4mil): 39 authored zones carrying 70 fill
+// islands re-exported as 70 zones. Neither this writer nor the importer carries
+// KiCad's zone `priority`, so every copy landed at the implicit priority 0, and
+// same-net zones at equal priority that overlap are a hard DRC error -- the
+// board came back with 10 the input never had:
+//   "Copper zones intersect (intersecting zones must have distinct priorities)"
+CT_TEST(kicad_same_net_zone_islands_group_into_one_zone) {
+    Board b;
+    b.layers.push_back({0, "F.Cu"});
+    b.layers.push_back({3, "B.Cu"});
+    // A real outline: the exporter refuses to write a board without one.
+    b.outline.push_back(OutlineRecord{OutlineRecord::kRect,
+                                      Point{mm_to_nm(0), mm_to_nm(0)},
+                                      Point{mm_to_nm(30), mm_to_nm(10)}});
+    NetInfo gnd;
+    gnd.id = 0;
+    gnd.name = "GND";
+    b.nets.push_back(gnd);
+    // Three islands on the SAME net and layer: they must collapse to ONE zone
+    // carrying three `filled_polygon` blocks, not three zones.
+    for (int i = 0; i < 3; ++i) {
+        PlaneZone z;
+        z.id = i;
+        z.net = 0;
+        z.layer = 0;
+        const Coord ox = mm_to_nm(2.0 + 6.0 * i);
+        z.poly = {Point{ox, mm_to_nm(2)}, Point{ox + mm_to_nm(4), mm_to_nm(2)},
+                  Point{ox + mm_to_nm(4), mm_to_nm(4)}, Point{ox, mm_to_nm(4)}};
+        z.island = i;
+        b.planes.push_back(z);
+    }
+    // Plus one island on another layer: a DIFFERENT (net, layer) key, so it
+    // must stay its own zone.
+    PlaneZone z2;
+    z2.id = 9;
+    z2.net = 0;
+    z2.layer = 3;  // must match a declared layer id (b.layers[1] is id 3)
+    z2.poly = {Point{mm_to_nm(2), mm_to_nm(2)}, Point{mm_to_nm(6), mm_to_nm(2)},
+               Point{mm_to_nm(6), mm_to_nm(4)}, Point{mm_to_nm(2), mm_to_nm(4)}};
+    b.planes.push_back(z2);
+
+    const std::string text = board_to_kicad_pcb(b);
+    auto count = [&](const std::string& needle) {
+        std::size_t n = 0, at = 0;
+        while ((at = text.find(needle, at)) != std::string::npos) { ++n; at += needle.size(); }
+        return n;
+    };
+    // Exactly two zones: one for (GND, F.Cu), one for (GND, B.Cu).
+    CT_CHECK(count("(zone (net") == 2);
+    // All four fill islands survive as fills -- grouping must not drop copper.
+    CT_CHECK(count("(filled_polygon") == 4);
+    // Round-trip: still four plane islands after re-import (the importer splits
+    // per filled_polygon, which is the input granularity it expects).
+    KicadPcbImporter kicad;
+    ImportResult re = kicad.import_text(text, "grouped.kicad_pcb");
+    CT_CHECK(re.board.planes.size() == 4);
+}
+
 CT_TEST(kicad_route_export_verify) {
     // `route board.kicad_pcb --output routed.kicad_pcb` then verify it.
     ImportResult ir = import_board_auto(fixture("minimal.kicad_pcb"));
