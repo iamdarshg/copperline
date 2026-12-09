@@ -692,9 +692,23 @@ class KicadImport {
         if (const SexprNode* nn = z->find_child("net")) {
             auto a = tail_atoms(nn);
             if (!a.empty()) {
-                int nnum = static_cast<int>(num(a[0], "zone net"));
-                auto it = net_num_to_id_.find(nnum);
-                if (it != net_num_to_id_.end()) net = it->second;
+                // KiCad 10 writes a zone's net as `(net "VTT")` with no number,
+                // exactly as it does for segments and pads. Calling num() on the
+                // token threw `bad number 'VTT' in zone net` and rejected the
+                // whole board -- the same defect class that was fixed for
+                // segment/via/pad nets but missed on this path. A name resolves
+                // through ensure_net_name (which mints a synthetic negative id
+                // if the net table never declared it); an integer keeps the old
+                // number-table lookup and the old net-0-means-unconnected skip.
+                if (is_integer_atom(a[0])) {
+                    int nnum = static_cast<int>(num(a[0], "zone net"));
+                    if (nnum != 0) {
+                        auto it = net_num_to_id_.find(nnum);
+                        if (it != net_num_to_id_.end()) net = it->second;
+                    }
+                } else {
+                    net = ensure_net_name(a[0]);
+                }
             }
         }
         if (net < 0) {

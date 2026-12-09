@@ -2199,6 +2199,105 @@ CT_TEST(kicad10_name_only_nets_resolve_without_a_net_table) {
     CT_CHECK(b.terminals.size() == 4);
     for (const auto& t : b.terminals) CT_CHECK(t.net >= 0);
 }
+
+// KiCad 10 also writes a ZONE's net as `(net "VTT")` with no number. The
+// segment/via/pad paths learned this; the zone path did not, so num() threw
+// `bad number 'VTT' in zone net` and rejected the whole board at exit 2 -- even
+// though the same board's segments and pads already parsed fine. Reproduced on
+// a synthetic board with `analyze` before the fix.
+CT_TEST(kicad10_zone_name_only_net_resolves_to_plane) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net \"VTT\")\n"
+        "  (net \"VCC_3V3\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Test:R\" (layer \"F.Cu\") (at 4 10)\n"
+        "    (property \"Reference\" \"R1\" (at 0 0 0))\n"
+        "    (pad \"1\" smd circle (at 0 0) (size 1 1) (net \"VTT\") (layers \"F.Cu\"))\n"
+        "  )\n"
+        "  (footprint \"Test:R\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (property \"Reference\" \"R2\" (at 0 0 0))\n"
+        "    (pad \"1\" smd circle (at 0 0) (size 1 1) (net \"VTT\") (layers \"F.Cu\"))\n"
+        "  )\n"
+        "  (zone (net \"VTT\") (net_name \"VTT\") (layer \"F.Cu\")\n"
+        "    (hatch edge 0.5)\n"
+        "    (polygon (pts (xy 2 2) (xy 18 2) (xy 18 8) (xy 2 8)))\n"
+        "    (filled_polygon (layer \"F.Cu\") (pts (xy 2 2) (xy 18 2) (xy 18 8) (xy 2 8)))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    // Must not throw `bad number 'VTT' in zone net`.
+    ImportResult ir = kicad.import_text(kPcb, "named_zone.kicad_pcb");
+    Board& b = ir.board;
+
+    // The zone's net resolves by NAME, and the name is minted exactly once
+    // (not once for the zone and again per pad).
+    std::set<std::string> names;
+    for (const auto& n : b.nets) names.insert(n.name);
+    CT_CHECK(names.count("VTT") == 1);
+    CT_CHECK(names.count("VCC_3V3") == 1);
+    const NetInfo* vtt = b.find_net_by_name("VTT");
+    CT_CHECK(vtt != nullptr);
+
+    // The filled zone becomes a routable plane on VTT's own layer and net,
+    // rather than being dropped for having no resolvable net.
+    CT_CHECK(b.planes.size() == 1);
+    if (!b.planes.empty() && vtt != nullptr) {
+        const PlaneZone& z = b.planes[0];
+        CT_CHECK(z.net == vtt->id);
+        CT_CHECK(b.layers[z.layer].name == "F.Cu");
+        CT_CHECK(z.routable);
+        CT_CHECK(z.poly.size() == 4);
+    }
+    // Pads on the same named net land on that net's id.
+    CT_CHECK(b.terminals.size() == 2);
+    for (const auto& t : b.terminals)
+        if (vtt != nullptr) CT_CHECK(t.net == vtt->id);
+}
+
+// The legacy integer zone net must keep working exactly as before: `(net 1)`
+// resolves through the number table, and net 0 stays "unconnected".
+CT_TEST(kicad_zone_integer_net_still_resolves) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"GND\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Test:R\" (layer \"F.Cu\") (at 4 10)\n"
+        "    (property \"Reference\" \"R1\" (at 0 0 0))\n"
+        "    (pad \"1\" smd circle (at 0 0) (size 1 1) (net 1 \"GND\") (layers \"F.Cu\"))\n"
+        "  )\n"
+        "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\")\n"
+        "    (hatch edge 0.5)\n"
+        "    (polygon (pts (xy 2 2) (xy 18 2) (xy 18 8) (xy 2 8)))\n"
+        "    (filled_polygon (layer \"F.Cu\") (pts (xy 2 2) (xy 18 2) (xy 18 8) (xy 2 8)))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "int_zone.kicad_pcb");
+    Board& b = ir.board;
+    const NetInfo* gnd = b.find_net_by_name("GND");
+    CT_CHECK(gnd != nullptr);
+    CT_CHECK(b.planes.size() == 1);
+    if (!b.planes.empty() && gnd != nullptr) CT_CHECK(b.planes[0].net == gnd->id);
+    // No phantom net minted for the integer form.
+    CT_CHECK(b.nets.size() == 1);
+}
+
 // A via whose span does not reach both outer copper layers IS a blind/buried via
 // in KiCad terms. Two things must hold:
 //   (1) the importer must carry the project permission, defaulting to FALSE when
