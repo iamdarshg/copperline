@@ -141,7 +141,41 @@ NetCopper collect_net_copper(const Board& board, NetId net) {
         for (std::size_t j = i + 1; j < out.elems.size(); ++j) {
             if (elem_touch(out.elems[i], out.elems[j])) out.dsu.unite((int)i, (int)j);
         }
-    }    return out;
+    }
+    // A plated through-hole barrel is ONE conductor across every copper layer.
+    //
+    // A THT pad imports as several Terminals (one per copper layer) that all sit
+    // at the same position, because the routing graph is per-layer. Nothing in
+    // the pair loop above can unite them: two same-position pad rects are on
+    // different layers, so `span_overlap` fails and they read as separate
+    // islands. The verifier already models this correctly (verifier.cpp unites
+    // same-net pads sharing (pos.x, pos.y) when hole_d_nm > 0), so the router
+    // and the verifier disagreed about the same board.
+    //
+    // Consequence measured on esc-console (r49_4mil), 4 layers: DGND pours exist
+    // only on F.Cu and B.Cu, so a 28-pin THT DGND pad reached the pour on those
+    // two layers while its In1.Cu/In2.Cu copies stayed isolated and each minted
+    // its own plane-access task. Across DGND/AGND/+3V3_REF_A this produced
+    // 269 plane tasks -- 51 % of every failure in the run -- that were entirely
+    // an artefact of the missing barrel union, and it starved the 68 real opens
+    // of the epoch budget.
+    {
+        std::map<std::tuple<NetId, Coord, Coord>, int> barrel;
+        for (std::size_t i = 0; i < out.elems.size(); ++i) {
+            const Elem& e = out.elems[i];
+            if (e.kind != Elem::Kind::kPad) continue;
+            const Terminal* t = board.find_terminal(e.term);
+            if (t == nullptr || t->hole_d_nm <= 0) continue;
+            const auto key = std::make_tuple(t->net, t->pos.x, t->pos.y);
+            auto it = barrel.find(key);
+            if (it == barrel.end()) {
+                barrel.emplace(key, static_cast<int>(i));
+            } else if (it->second != static_cast<int>(i)) {
+                out.dsu.unite(it->second, static_cast<int>(i));
+            }
+        }
+    }
+    return out;
 }
 
 }  // namespace
@@ -160,11 +194,46 @@ NetConnectivity net_connectivity(const Board& board, NetId net) {
         }
     }
     if (board.traces.empty() && board.vias.empty() && !has_planes) {
-        // Fast path: no copper, every terminal isolated.
+        // Fast path: no copper, every terminal isolated EXCEPT that a plated
+        // through-hole barrel still joins its own per-layer copies. A THT pad
+        // imports as one Terminal per copper layer at the same position, and the
+        // barrel is real copper across all of them even on a board with no
+        // traces at all. Treating each copy as isolated here made the fast path
+        // disagree with collect_net_copper (and with the verifier, which unites
+        // the barrel) for any board that is not yet routed.
+        struct BarrelGroup {
+            TermId lead = -1;
+            std::vector<TermId> members;
+        };
+        std::map<std::tuple<NetId, Coord, Coord>, BarrelGroup> barrels;
         for (TermId t : tids) {
-            nc.comps.push_back({t});
-            nc.terminal_root[t] = static_cast<int>(t);
+            const Terminal* term = board.find_terminal(t);
+            if (term != nullptr && term->hole_d_nm > 0) {
+                const auto key = std::make_tuple(term->net, term->pos.x, term->pos.y);
+                auto it = barrels.find(key);
+                if (it == barrels.end()) {
+                    BarrelGroup g;
+                    g.lead = t;
+                    g.members.push_back(t);
+                    barrels.emplace(key, g);
+                } else {
+                    it->second.members.push_back(t);
+                }
+            } else {
+                nc.comps.push_back({t});
+                nc.terminal_root[t] = static_cast<int>(t);
+            }
         }
+        for (auto& kv : barrels) {
+            std::sort(kv.second.members.begin(), kv.second.members.end());
+            nc.comps.push_back(kv.second.members);
+            for (TermId t : kv.second.members)
+                nc.terminal_root[t] = static_cast<int>(kv.second.members.front());
+        }
+        std::sort(nc.comps.begin(), nc.comps.end(),
+                  [](const std::vector<TermId>& a, const std::vector<TermId>& b) {
+                      return a.front() < b.front();
+                  });
         return nc;
     }
     NetCopper copper = collect_net_copper(board, net);

@@ -196,4 +196,49 @@ CT_TEST(two_terminal_net_keeps_simple_path) {
     CT_CHECK(tree.tasks[0].b == t1);
 }
 
+// A plated through-hole barrel is ONE conductor across every copper layer.
+//
+// A THT pad imports as several Terminals, one per copper layer, so the router's
+// per-layer graph can address it. Nothing in the pad-pair loop can unite them:
+// two same-position pad rects sit on different layers, so `span_overlap` fails
+// and they read as separate islands. The VERIFIER already models the barrel
+// (verifier.cpp unites same-net pads sharing (pos.x, pos.y) when hole_d_nm > 0),
+// so route tree and verifier disagreed about the same board.
+//
+// Consequence measured on esc-console (4 layers): DGND has pours only on F.Cu
+// and B.Cu, so a THT DGND pad reached the pour on those two layers while its
+// In1/In2 copies stayed isolated and each minted its own plane-access task.
+// Across DGND/AGND/+3V3_REF_A that produced 269 plane tasks -- 51% of every
+// failure in the run -- starving the 68 real opens of the epoch budget.
+CT_TEST(tht_barrel_unites_fanned_terminals) {
+    Board b = base_2layer();
+    NetInfo n = make_net(0, "GND");
+    b.nets.push_back(n);
+    // One plated through-hole at (10,10): a Terminal on Top and one on Bottom,
+    // the same position, the same net, sharing one drilled barrel.
+    const TermId top = add_terminal(b, 0, 10.0, 10.0, 0);
+    const TermId bot = add_terminal(b, 0, 10.0, 10.0, 1);
+    for (auto& t : b.terminals)
+        if (t.id == top || t.id == bot) t.hole_d_nm = mm_to_nm(0.8);
+
+    // The two copies are the same electrical node: one component, not two.
+    NetConnectivity nc = net_connectivity(b, 0);
+    CT_CHECK(nc.comps.size() == 1);
+    auto rt = nc.terminal_root.find(top);
+    auto rb = nc.terminal_root.find(bot);
+    CT_CHECK(rt != nc.terminal_root.end());
+    CT_CHECK(rb != nc.terminal_root.end());
+    if (rt != nc.terminal_root.end() && rb != nc.terminal_root.end())
+        CT_CHECK(rt->second == rb->second);
+
+    // An SMD pad has no barrel, so two same-position SMD pads on different
+    // layers must stay separate -- the union is about plating, not position.
+    Board smd = base_2layer();
+    smd.nets.push_back(make_net(0, "SIG"));
+    add_terminal(smd, 0, 10.0, 10.0, 0);
+    add_terminal(smd, 0, 10.0, 10.0, 1);
+    NetConnectivity nc2 = net_connectivity(smd, 0);
+    CT_CHECK(nc2.comps.size() == 2);
+}
+
 int main() { return copperline::test::run_all_tests(); }
