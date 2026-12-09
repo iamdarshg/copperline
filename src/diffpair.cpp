@@ -1,4 +1,5 @@
 #include "router/diffpair.h"
+#include "router/edge_clearance.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,9 @@ bool pair_segment_legal(const Board& board, const RuleResolver& resolver, NetId 
                         const ElectricalContext& ctx) {
     Coord hw = width_nm / 2;
     if (!board.bounds().contains(s.bounds().expanded(hw))) return false;
+    if (!edge_trace_legal(board.edge_polylines(), s, width_nm,
+                          board.defaults.min_copper_edge_clearance_nm))
+        return false;
     std::string cs;
     Coord max_clear = 0;
     for (const auto& o : board.nets) {
@@ -85,6 +89,9 @@ bool pair_via_legal(const Board& board, const RuleResolver& resolver, NetId net,
                     const ElectricalContext& ctx) {
     Rect vr = Rect::from_center_size(vv.pos, vv.outer_d_nm, vv.outer_d_nm);
     if (!board.bounds().contains(vr)) return false;
+    if (!edge_disc_legal(board.edge_polylines(), vv.pos, vv.outer_d_nm,
+                         board.defaults.min_copper_edge_clearance_nm))
+        return false;
     std::string cs;
     Coord max_clear = 0;
     for (const auto& o : board.nets) {

@@ -334,8 +334,24 @@ std::string board_to_kicad_pcb(const Board& board) {
                 // partial span; reserve `thru_hole` for a genuine full span.
                 std::size_t span = 0;
                 for (LayerId l : m.layers) (void)l, ++span;
-                const bool all_layers = span >= board.layers.size();                os << "    (pad \"" << esc(pad_name) << "\" "
-                   << (all_layers ? "thru_hole " : "smd ") << shape_kw << " (at " << xb
+                const bool all_layers = span >= board.layers.size();
+                // A non-plated hole (KiCad `np_thru_hole`) is exempt from the
+                // annular-ring rule: its "ring" is zero by definition. Our
+                // Terminal carries no plating flag, so recover it from the
+                // geometry the importer saw: KiCad writes an NPTH pad with pad
+                // size == drill and no copper beyond the barrel. Emitting such
+                // a pad as `thru_hole` invents a plated ring of width 0 and
+                // KiCad then reports "Annular width (min 0.1000 mm;
+                // actual 0.0000 mm)". Measured on esc-console: 5 phantom
+                // errors on H1/H2/H3/J1 mounting holes, none of which the
+                // input board reports. Only a FULL-SPAN hole can be NPTH; a
+                // partial-span pad with size == drill is still written as smd.
+                const bool non_plated = all_layers && m.hole > 0 &&
+                                        m.w <= m.hole && m.h <= m.hole;
+                os << "    (pad \"" << esc(pad_name) << "\" "
+                   << (non_plated ? "np_thru_hole "
+                                  : (all_layers ? "thru_hole " : "smd "))
+                   << shape_kw << " (at " << xb
                    << " " << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h)
                    << ")" << rr_atom << drill_atom << " (layers";
                 if (all_layers) {
@@ -449,10 +465,33 @@ std::string board_to_kicad_pcb(const Board& board) {
         if (a->pos < b->pos || b->pos < a->pos) return a->pos < b->pos;
         return a->outer_d_nm < b->outer_d_nm;
     });
+    // A via whose span does not reach both outer copper layers IS a blind or
+    // buried via in KiCad terms, whatever kind tag the model carries. The
+    // routing paths leave kind at kThrough while choosing an arbitrary layer
+    // pair, so trusting the tag alone emitted a partial span with NO keyword,
+    // and KiCad reads a bare `(via ...)` as a PLATED THROUGH-HOLE via, grading
+    // it against every layer. That contradiction produced real DRC shorts on
+    // drone-arm. Derive the keyword from the geometry so the file cannot
+    // contradict itself.
+    const LayerId export_first_cu =
+        board.layers.empty() ? 0 : board.layers.front().id;
+    const LayerId export_last_cu =
+        board.layers.empty() ? 0 : board.layers.back().id;
     for (const Via* v : vias) {
         auto nit = net_num.find(v->net);
         int nnum = nit == net_num.end() ? 0 : nit->second;
-        os << "  (via " << via_kw(v->kind) << "(at " << mm_str(v->pos.x) << " "
+        ViaKind emit_kind = v->kind;
+        if (emit_kind == ViaKind::kThrough) {
+            const LayerId lo = std::min(v->top_layer, v->bottom_layer);
+            const LayerId hi = std::max(v->top_layer, v->bottom_layer);
+            if (!(lo == export_first_cu && hi == export_last_cu)) {
+                // Reaches exactly one outer layer -> blind; neither -> buried.
+                emit_kind = (lo == export_first_cu || hi == export_last_cu)
+                                ? ViaKind::kBlind
+                                : ViaKind::kBuried;
+            }
+        }
+        os << "  (via " << via_kw(emit_kind) << "(at " << mm_str(v->pos.x) << " "
            << mm_str(v->pos.y) << ") (size "
            << mm_str(v->outer_d_nm) << ") (drill " << mm_str(v->hole_d_nm) << ") (layers \""
            << esc(layer_of(v->top_layer)) << "\" \"" << esc(layer_of(v->bottom_layer))

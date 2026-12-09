@@ -1,4 +1,5 @@
 #include "router/via_bundle.h"
+#include "router/edge_clearance.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,13 @@ bool via_pos_legal(const Board& board, NetId net, Point pos, LayerSpan span,
                    const std::vector<Rect>& sibling_rects, NetId exempt_net = -1) {
     Rect vr = Rect::from_center_size(pos, style.outer_nm, style.outer_nm);
     if (!board.bounds().contains(vr)) return false;
+    // Issue #67 follow-up: `bounds()` is the bounding BOX, so a barrel could be
+    // committed inside the declared Edge.Cuts floor and only the final verifier
+    // noticed. Measured against kicad-cli 10.0.8, the reference surface is the
+    // edge CENTRELINE and the gap is measured from COPPER.
+    if (!edge_disc_legal(board.edge_polylines(), pos, style.outer_nm,
+                         board.defaults.min_copper_edge_clearance_nm))
+        return false;
     for (const auto& s : sibling_rects) {
         if (rect_gap(vr, s) <= 0) return false;  // same-net barrels stay disjoint
     }

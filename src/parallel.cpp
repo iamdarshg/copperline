@@ -1,4 +1,5 @@
 #include "router/parallel.h"
+#include "router/edge_clearance.h"
 
 #include <algorithm>
 #include <array>
@@ -1704,6 +1705,11 @@ bool via_legal(const Via& vv, const LegalView& v, const RuleResolver& resolver,
     Rect vr = Rect::from_center_size(vv.pos, vv.outer_d_nm, vv.outer_d_nm);
     if (!v.board.bounds().contains(vr)) {
         why = "off_board";
+        return false;
+    }
+    if (!edge_disc_legal(v.board.edge_polylines(), vv.pos, vv.outer_d_nm,
+                         v.board.defaults.min_copper_edge_clearance_nm)) {
+        why = "edge_clearance";
         return false;
     }
     // S4: shared per-net memo instead of a resolver scan per obstacle.

@@ -84,6 +84,14 @@ bool SegLegalityCtx::segment_legal(const Segment& s, std::string* why) const {
         return false;
     };
     if (!board.bounds().contains(s.bounds().expanded(hw))) return fail("off_board");
+    // Board edge: `bounds()` above is only the bounding BOX, so copper could be
+    // committed inside the declared Edge.Cuts floor and the overlap surfaced
+    // for the first time in final verification -- the issue #67 failure shape
+    // (a rule the verifier knows and the search does not). Measured reference
+    // surface is the Edge.Cuts CENTRELINE, and the gap is from COPPER.
+    if (!edge_trace_legal(cc.edge_polys(), s, width_nm,
+                          board.defaults.min_copper_edge_clearance_nm))
+        return fail("edge_clearance");
     Coord max_clear = cc.max_clear();
     // Keepouts: two parts. (1) Verifier-exact: the verifier flags even
     // closed-interval touch of the copper bbox, so the hw-expanded bbox

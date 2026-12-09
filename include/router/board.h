@@ -503,6 +503,25 @@ struct BoardDefaults {
     // designer explicitly permitted the geometry.
     Coord min_microvia_drill_nm = 0;
     Coord min_microvia_diameter_nm = 0;
+    // ---- Blind/buried via permission (design_settings.rules) ----
+    // KiCad only permits blind or buried vias when the project says so; the
+    // default for a board that does not declare the key is through-vias only.
+    // Real projects do state it explicitly: sdr_v2_4l and every Code-SDR project
+    // carry `allow_blind_buried_vias: false`, microarch_8l carries `true`.
+    //
+    // This matters because the router builds a via edge for EVERY ordered layer
+    // pair meeting at a point (sparse_graph.cpp), so without this gate it will
+    // happily invent F.Cu->In1.Cu / In2.Cu->B.Cu spans that the board cannot be
+    // manufactured with. Measured on drone-arm: 38 such partial spans against an
+    // input containing 324 through-vias and no blind/buried permission at all.
+    // Those spans were also the source of real DRC shorts, because a
+    // partial-span via written without its `blind` keyword is read by KiCad as a
+    // plated through-hole via and graded against every layer.
+    //
+    // Through-vias are always permitted, so this only ever gates a span whose
+    // top is not the first copper layer or whose bottom is not the last.
+    bool allow_blind_buried_vias = false;
+    bool allow_microvias = false;
     double default_current_a = 0.5;  // used only when a net has no current data
     double default_voltage_v = 0.0;
     // Ampacity metadata (issue #7): board-level copper weight and allowed
@@ -527,6 +546,14 @@ struct OutlineRecord {
     Coord width_nm = mm_to_nm(0.05);
 };
 
+struct Board;
+
+// Lazily built, shared flattening of the declared Edge.Cuts records into
+// polylines in nm. Defined in src/edge_clearance.cpp so board.h needs only the
+// forward declaration. Shared by copies of a Board through a shared_ptr: the
+// outline is fixed at import, so the geometry cannot go stale behind us.
+struct EdgePolyCache;
+
 struct Board {
     Coord width_nm = 0;
     Coord height_nm = 0;
@@ -539,6 +566,11 @@ struct Board {
     std::vector<PlaneZone> planes;  // issue #16: declared plane/zone copper
     std::vector<DiffPair> diffpairs;  // issue #12: differential-pair declarations
     std::vector<OutlineRecord> outline;  // issue #65: Edge.Cuts as declared
+    // Flattened edge geometry, shared by copies (see edge_polylines()).
+    // Mutable because the accessor is const and fills it on first use; the
+    // pointer itself is what is shared, so a Board copy inherits the filled
+    // cache without rebuilding.
+    mutable std::shared_ptr<EdgePolyCache> edge_cache;
     // Issue #65: pads with no net (mechanical, shield, FBGA keep-outs, no-connect
     // balls). These are deliberately NOT in `terminals`: a netless pad is not a
     // routing endpoint, and adding them there would change every solve. They are
@@ -551,6 +583,11 @@ struct Board {
     std::string source_file;
 
     Rect bounds() const { return {0, 0, width_nm, height_nm}; }
+    // Declared Edge.Cuts flattened to polylines in nm, built once and shared by
+    // copies. Issue #67 follow-up: the edge floor is a routing constraint, and
+    // every legality site needs the same geometry, so it has exactly one owner
+    // instead of a per-call reconstruction.
+    const std::vector<std::vector<Point>>& edge_polylines() const;
     const NetInfo* find_net(NetId id) const;
     NetInfo* find_net(NetId id);
     const NetInfo* find_net_by_name(const std::string& name) const;

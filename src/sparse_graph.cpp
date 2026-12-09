@@ -1555,6 +1555,22 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
             for (std::size_t i = 0; i < copies.size(); ++i) {
                 for (std::size_t j = 0; j < copies.size(); ++j) {
                     if (i == j) continue;
+                    {
+                        // Via-kind permission: a partial span that reaches the
+                        // far layer without crossing both outer layers is a
+                        // blind/buried via. Never emit one unless the project
+                        // permits it -- otherwise the writer emits the span
+                        // WITHOUT its `blind` keyword and KiCad reads it as a
+                        // plated through-hole via, which is what produced the
+                        // DRC shorts on drone-arm.
+                        const LayerId lo = std::min(copies[i].first, copies[j].first);
+                        const LayerId hi = std::max(copies[i].first, copies[j].first);
+                        const LayerId first_cu = committed.layers.front().id;
+                        const LayerId last_cu = committed.layers.back().id;
+                        const bool through_span = (lo == first_cu && hi == last_cu);
+                        if (!through_span && !committed.defaults.allow_blind_buried_vias)
+                            continue;
+                    }
                     Point p = g.nodes_[copies[i].second].p;
                     const ViaBundle& bundle =
                         bundle_for(p, copies[i].first, copies[j].first);

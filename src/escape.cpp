@@ -1,4 +1,5 @@
 #include "router/escape.h"
+#include "router/edge_clearance.h"
 
 #include <algorithm>
 #include <atomic>
@@ -413,6 +414,9 @@ std::vector<int> legal_exit_sectors(const Board& board, const RuleResolver& reso
         Segment seg{t->pos, dst};
         // Must stay on the board (centreline + half width).
         if (!board.bounds().contains(seg.bounds().expanded(half_w))) continue;
+        if (!edge_trace_legal(board.edge_polylines(), seg, route_width_nm,
+                              board.defaults.min_copper_edge_clearance_nm))
+            continue;
         bool ok = true;
         if (indexed) {
             // Query box covers any pad within net_clear and any keepout within
@@ -534,6 +538,9 @@ int via_site_count(const Board& board, const RuleResolver& resolver, const FineP
                    static_cast<Coord>(std::llround(t->pos.y + dy * static_cast<double>(dist)))};
         Rect via_rect = Rect::from_center_size(site, style.outer_nm, style.outer_nm);
         if (!board.bounds().contains(via_rect)) continue;
+        if (!edge_disc_legal(board.edge_polylines(), site, style.outer_nm,
+                             board.defaults.min_copper_edge_clearance_nm))
+            continue;
         bool ok = true;
         if (indexed) {
             std::vector<int> near = foreign->query(via_rect.expanded(fp.clearance_nm));
@@ -681,6 +688,9 @@ bool direct_seg_legal(const Board& work, const RuleResolver& resolver,
                       const ElectricalContext& ctx, NetId net, const Segment& s, Coord half_w,
                       LayerId layer, Coord max_clear) {
     if (!work.bounds().contains(s.bounds().expanded(half_w))) return false;
+    if (!edge_trace_legal(work.edge_polylines(), s, 2 * half_w,
+                          work.defaults.min_copper_edge_clearance_nm))
+        return false;
     for (const auto& ko : work.keepouts) {
         if (!ko.keepout_blocks_trace()) continue;  // via/place-only keepout is not a wire wall
         if (ko.layer != kAllLayers && ko.layer != layer) continue;
@@ -860,6 +870,9 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
     }
     auto seg_ok = [&](const Segment& s, Coord half_w, LayerId layer) -> bool {
         if (!work.bounds().contains(s.bounds().expanded(half_w))) return false;
+        if (!edge_trace_legal(work.edge_polylines(), s, 2 * half_w,
+                              work.defaults.min_copper_edge_clearance_nm))
+            return false;
         for (const auto& ko : work.keepouts) {
             if (!ko.keepout_blocks_trace()) continue;  // via/place-only keepout is not a wire wall
             if (ko.layer != kAllLayers && ko.layer != layer) continue;
@@ -922,6 +935,9 @@ bool escape_candidate_legal(const Board& work, const RuleResolver& resolver,
     for (const auto& v : c.vias) {
         Rect via_rect = Rect::from_center_size(v.pos, v.outer_d_nm, v.outer_d_nm);
         if (!work.bounds().contains(via_rect)) return false;
+        if (!edge_disc_legal(work.edge_polylines(), v.pos, v.outer_d_nm,
+                             work.defaults.min_copper_edge_clearance_nm))
+            return false;
         LayerId lo = std::min(v.top_layer, v.bottom_layer);
         LayerId hi = std::max(v.top_layer, v.bottom_layer);
         for (const auto& ko : work.keepouts) {

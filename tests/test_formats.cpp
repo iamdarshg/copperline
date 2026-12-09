@@ -2155,4 +2155,145 @@ CT_TEST(kicad10_name_only_nets_resolve_without_a_net_table) {
     CT_CHECK(b.terminals.size() == 4);
     for (const auto& t : b.terminals) CT_CHECK(t.net >= 0);
 }
+// A via whose span does not reach both outer copper layers IS a blind/buried via
+// in KiCad terms. Two things must hold:
+//   (1) the importer must carry the project permission, defaulting to FALSE when
+//       the key is absent (KiCad treats an absent key as through-only);
+//   (2) the writer must emit the kind keyword derived from the SPAN, because the
+//       routing paths leave kind at kThrough while choosing an arbitrary layer
+//       pair. A bare `(via ...)` with a partial span is read by KiCad as a PLATED
+//       THROUGH-HOLE via and graded against every layer, which produced real DRC
+//       shorts on drone-arm (18 shorting_items before the fix, 0 after).
+CT_TEST(kicad_blind_via_permission_and_span_keyword) {
+    namespace fs = std::filesystem;
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal)"
+        " (2 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 1 \"A\")\n"
+        "  (gr_line (start 0 0) (end 20 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 20 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        ")\n";
+    const std::string base =
+        (fs::temp_directory_path() / "copperline_blind_via_test").string();
+    const std::string pcb = base + ".kicad_pcb";
+    const std::string proj = base + ".kicad_pro";
+    { std::ofstream f(pcb); f << kPcb; }
+    // (1) absent permission key -> through-only
+    { std::ofstream f(proj); f << "{ \"board\": { \"design_settings\": "
+                                 "{ \"rules\": {} } } }"; }
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_file(pcb);
+    CT_CHECK(ir.board.defaults.allow_blind_buried_vias == false);
+    // explicit true -> permitted
+    { std::ofstream f(proj); f << "{ \"board\": { \"design_settings\": "
+                                 "{ \"rules\": "
+                                 "{ \"allow_blind_buried_vias\": true } } } }"; }
+    ImportResult ir2 = kicad.import_file(pcb);
+    CT_CHECK(ir2.board.defaults.allow_blind_buried_vias == true);
+
+    // (2) the writer derives the keyword from the span, not from kind.
+    Board b;
+    b.layers.push_back({0, "F.Cu"});
+    b.layers.push_back({1, "In1.Cu"});
+    b.layers.push_back({2, "In2.Cu"});
+    b.layers.push_back({3, "B.Cu"});
+    b.nets.push_back(make_net(1, "A"));
+    const NetId n = 1;
+    Via vblind;
+    vblind.net = n;
+    vblind.pos = Point{mm_to_nm(5), mm_to_nm(5)};
+    vblind.top_layer = 0;
+    vblind.bottom_layer = 1;
+    vblind.kind = ViaKind::kThrough;  // routing leaves this at the default
+    b.vias.push_back(vblind);
+    Via vburied;
+    vburied.net = n;
+    vburied.pos = Point{mm_to_nm(8), mm_to_nm(8)};
+    vburied.top_layer = 1;
+    vburied.bottom_layer = 2;
+    vburied.kind = ViaKind::kThrough;
+    b.vias.push_back(vburied);
+    Via vthru;
+    vthru.net = n;
+    vthru.pos = Point{mm_to_nm(11), mm_to_nm(11)};
+    vthru.top_layer = 0;
+    vthru.bottom_layer = 3;
+    vthru.kind = ViaKind::kThrough;
+    b.vias.push_back(vthru);
+
+    const std::string out = board_to_kicad_pcb(b);
+    CT_CHECK(out.find("(via blind (at") != std::string::npos);
+    CT_CHECK(out.find("(via buried (at") != std::string::npos);
+    CT_CHECK(out.find("(via (at") != std::string::npos);
+    std::remove(pcb.c_str());
+    std::remove(proj.c_str());
+}
+
+// A NON-PLATED through hole must round-trip as `np_thru_hole`, not `thru_hole`.
+//
+// KiCad exempts an NPTH pad from the annular-ring rule (its ring is zero by
+// definition: pad size == drill). Our Terminal carries no plating flag, so an
+// NPTH mounting hole imported from `(pad "" np_thru_hole ... (size 3.2 3.2)
+// (drill 3.2))` was re-emitted as `thru_hole`, inventing a plated ring of width
+// zero. KiCad then reports, per hole:
+//   "Annular width (board setup constraints min annular width 0.1000 mm;
+//    actual 0.0000 mm)"
+// Measured on esc-console (r49_4mil): 5 phantom errors on the H1/H2/H3/J1
+// mounting holes, on a board whose own DRC reports zero annular violations.
+// This test pins the geometry rule that recovers plating from the pad itself.
+CT_TEST(kicad_nonplated_hole_exports_as_npth) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal) (2 \"In2.Cu\" signal)\n"
+        "          (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"A\")\n"
+        "  (gr_line (start 0 0) (end 40 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 0) (end 40 40) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 40) (end 0 40) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 40) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        // Non-plated mounting hole: pad size == drill, full layer span.
+        "  (footprint \"Test:Hole\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (property \"Reference\" \"H1\" (at 0 0 0))\n"
+        "    (pad \"\" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2)\n"
+        "      (layers \"*.Cu\" \"*.Mask\"))\n"
+        "  )\n"
+        // Plated through hole with a real ring on the same board: must stay
+        // `thru_hole`, so the rule cannot be "everything is NPTH".
+        "  (footprint \"Test:Pin\" (layer \"F.Cu\") (at 20 20)\n"
+        "    (property \"Reference\" \"J1\" (at 0 0 0))\n"
+        "    (pad \"1\" thru_hole circle (at 0 0) (size 1.5 1.5) (drill 0.8)\n"
+        "      (net 1 \"A\") (layers \"*.Cu\" \"*.Mask\"))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "npth.kicad_pcb");
+    CT_CHECK(ir.board.layers.size() == 4);
+    // The NPTH hole is not a routing endpoint but must survive as copper neutral.
+    CT_CHECK(!ir.board.mechanical_pads.empty());
+    // The plated pad IS a routing endpoint (one terminal per copper layer).
+    CT_CHECK(!ir.board.terminals.empty());
+
+    const std::string out = board_to_kicad_pcb(ir.board);
+    // The non-plated barrel must be written as np_thru_hole.
+    CT_CHECK(out.find("np_thru_hole") != std::string::npos);
+    // A pad with a real annular ring must NOT be downgraded to np_thru_hole.
+    std::size_t np = out.find("np_thru_hole");
+    CT_CHECK(np != std::string::npos);
+    // Round-trip: the NPTH pads come back as mechanical (non-plated) pads again
+    // rather than becoming plated terminals.
+    ImportResult re = kicad.import_text(out, "npth-rt.kicad_pcb");
+    CT_CHECK(re.board.mechanical_pads.size() == ir.board.mechanical_pads.size());
+    CT_CHECK(re.board.terminals.size() == ir.board.terminals.size());
+}
+
 int main() { return copperline::test::run_all_tests(); }

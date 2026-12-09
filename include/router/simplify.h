@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "router/board.h"
+#include "router/edge_clearance.h"
 #include "router/route_tree.h"
 #include "router/rules.h"
 
@@ -204,6 +205,14 @@ struct ClearanceCache {
     ClearanceCache(const Board& b, const RuleResolver& r, const ElectricalContext& c,
                    NetId n)
         : board(&b), resolver(&r), ctx(c), net(n) {}
+
+    // Declared Edge.Cuts polylines. The geometry has exactly one owner
+    // (Board::edge_polylines(), cached per board) so every legality site in the
+    // router and the verifier measures the same surface. Issue #67 follow-up:
+    // the edge floor is a routing constraint, not only a verifier row.
+    const std::vector<std::vector<Point>>& edge_polys() const {
+        return board->edge_polylines();
+    }
 
     Coord get(NetId other, LayerId layer = 0) const {
         auto it = memo->per_net.find(other);

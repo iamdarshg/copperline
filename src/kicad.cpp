@@ -1340,6 +1340,8 @@ class KicadPcbImporterImpl : public BoardImporter {
         double min_copper_edge_mm = -1.0;
         double min_microvia_drill_mm = -1.0;
         double min_microvia_dia_mm = -1.0;
+        bool allow_blind_buried_vias = false;
+        bool allow_microvias = false;
         if (const JsonValue* b = j.find("board")) {
             if (const JsonValue* ds = b->find("design_settings")) {
                 if (const JsonValue* rules = ds->find("rules")) {
@@ -1353,6 +1355,12 @@ class KicadPcbImporterImpl : public BoardImporter {
                     min_copper_edge_mm = rules->get_number("min_copper_edge_clearance", -1.0);
                     min_microvia_drill_mm = rules->get_number("min_microvia_drill", -1.0);
                     min_microvia_dia_mm = rules->get_number("min_microvia_diameter", -1.0);
+                    // Blind/buried permission. KiCad's default when the key is
+                    // absent is through-vias only, so an absent key maps to
+                    // false rather than "unknown": every release board on this
+                    // machine omits both keys and is in fact through-only.
+                    allow_blind_buried_vias = rules->get_bool("allow_blind_buried_vias", false);
+                    allow_microvias = rules->get_bool("allow_microvias", false);
                 }
             }
         }
@@ -1557,6 +1565,11 @@ class KicadPcbImporterImpl : public BoardImporter {
         // NOT clamped into the default style, because the default style is the
         // through-hole via the router places, and microvias are inherited copper
         // rather than something the router emits.
+        // Via-kind permission. Absent key means through-only (KiCad's own
+        // default), which is why this is read unconditionally rather than behind
+        // an "is the key present" test.
+        board.defaults.allow_blind_buried_vias = allow_blind_buried_vias;
+        board.defaults.allow_microvias = allow_microvias;
         if (min_microvia_drill_mm > 0.0) {
             board.defaults.min_microvia_drill_nm = mm_to_nm(min_microvia_drill_mm);
             mm_warn("min_microvia_drill", min_microvia_drill_mm, "");

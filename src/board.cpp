@@ -6,6 +6,8 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "router/edge_clearance.h"
+
 namespace copperline {
 
 Rect Terminal::pad_rect() const {
@@ -89,6 +91,15 @@ bool Board::valid_layer(LayerId id) const {
     for (const auto& l : layers)
         if (l.id == id) return true;
     return false;
+}
+
+const std::vector<std::vector<Point>>& Board::edge_polylines() const {
+    if (!edge_cache) edge_cache = std::make_shared<EdgePolyCache>();
+    if (!edge_cache->ready) {
+        edge_cache->polys = outline_polylines(*this);
+        edge_cache->ready = true;
+    }
+    return edge_cache->polys;
 }
 
 Rect PlaneZone::compute_bounds() const {
@@ -1332,6 +1343,11 @@ ImportResult JsonBoardImporter::import_value(const JsonValue& root, const std::s
                 throw BoardError(InputKind::kRule, "min_microvia_diameter_mm must be >= 0");
             board.defaults.min_microvia_diameter_nm = mm_to_nm(v);
         }
+        if (def->has("allow_blind_buried_vias"))
+            board.defaults.allow_blind_buried_vias =
+                def->get_bool("allow_blind_buried_vias", false);
+        if (def->has("allow_microvias"))
+            board.defaults.allow_microvias = def->get_bool("allow_microvias", false);
         if (def->has("default_current_a")) {
             double c = def->get_number("default_current_a", -1);
             if (c < 0) throw BoardError(InputKind::kRule, "default_current_a must be >= 0");
@@ -1638,6 +1654,11 @@ JsonValue board_to_json(const Board& board) {
             d["min_microvia_drill_mm"] = nm_to_mm(board.defaults.min_microvia_drill_nm);
         if (board.defaults.min_microvia_diameter_nm > 0)
             d["min_microvia_diameter_mm"] = nm_to_mm(board.defaults.min_microvia_diameter_nm);
+        // Via-kind permission. Written unconditionally so a reader can always
+        // tell "through-only" from "not consulted": every release board on this
+        // machine omits the project keys and is in fact through-only.
+        d["allow_blind_buried_vias"] = board.defaults.allow_blind_buried_vias;
+        d["allow_microvias"] = board.defaults.allow_microvias;
         d["default_current_a"] = board.defaults.default_current_a;
         root["defaults"] = d;
     }
