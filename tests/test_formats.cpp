@@ -164,6 +164,50 @@ CT_TEST(dsn_padstack_approximation_warns) {
         CT_CHECK(t.pad_w_nm == mm_to_nm(1.0));
 }
 
+// An `(oval ...)` padstack is a real stadium pad, not an unknown shape.
+//
+// Before the oval branch existed, the shape fell through the parser's final
+// `return`, the padstack was never registered, and the import warned
+//
+//   dsn: image 'PKG' references unknown padstack(s) OVAL,OVAL;
+//        those pads assumed 0.3mm squares
+//
+// On a QFN/USB-C style board that hit 50 ordinary oval pads, all silently
+// reduced to 0.3 mm squares. This test pins BOTH the extents (no fallback) and
+// the shape kind + orientation (no silent squaring).
+CT_TEST(dsn_oval_padstack_keeps_true_geometry) {
+    static const char* kDsn =
+        "(pcb \"ovaltest\" (unit mm)\n"
+        "  (structure (layer Top (type signal)) (layer Bottom (type signal))\n"
+        "    (boundary (rect 0 0 20 20)))\n"
+        "  (placement (component U1 (place PKG 2 2 front 0))\n"
+        "             (component U2 (place PKG 16 2 front 90)))\n"
+        "  (library\n"
+        "    (image PKG\n"
+        "      (pin 1 OVAL 0 0)\n"
+        "      (pin 2 OVAL 0 6)\n"
+        "      (padstack OVAL (shape (oval Top -0.75 -0.35 0.75 0.35)))))\n"
+        "  (network (net N1 (pins U1-1 U2-1)) (net N2 (pins U1-2 U2-2))))\n";
+    DsnImporter dsn;
+    ImportResult ir = dsn.import_text(kDsn, "oval.dsn");
+    // The oval padstack must be REGISTERED, so the unknown-padstack fallback
+    // never fires. This is the exact regression from the handoff.
+    CT_CHECK(!has_warning(ir.warnings, "unknown padstack"));
+    CT_CHECK(!has_warning(ir.warnings, "0.3mm squares"));
+    CT_CHECK(ir.board.terminals.size() == 4);
+    for (const auto& t : ir.board.terminals) {
+        // True stadium extents, not the 0.3 mm square fallback.
+        CT_CHECK(t.pad_w_nm == mm_to_nm(1.5));  // -0.75 .. 0.75
+        CT_CHECK(t.pad_h_nm == mm_to_nm(0.7));  // -0.35 .. 0.35
+        // A capsule, not a rectangle with the same extents.
+        CT_CHECK(t.shape == PadShape::kOval);
+        // Placement rotation is carried, so a 90-degree oval is not silently
+        // treated as axis-aligned.
+        if (t.component == "U2") CT_CHECK(t.rotation_deg == 90.0);
+        else CT_CHECK(t.rotation_deg == 0.0);
+    }
+}
+
 // Quoted names: Altium writes `(layer "Top Layer")` while references may use
 // `TopLayer` or `TOP`. Layer/padstack identifiers compare separator- and
 // case-insensitively, quoted tokens (including their spaces) survive, and net

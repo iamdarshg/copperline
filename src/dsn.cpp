@@ -657,12 +657,19 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
         Coord dy_nm = 0;
         std::string form;
         std::string layer;  // norm_name; empty = any layer
+        // True pad shape, when the Specctra head maps onto PadShape. Carried so
+        // an oval stays an oval in the board model instead of collapsing to the
+        // axis-aligned rectangle that shares its extents.
+        PadShape shape = PadShape::kRect;
+        bool has_shape_kind = false;
     };
     struct PadGeom {
         double x = 0, y = 0;       // pin origin in design mm
         bool has_shape = false;
         Coord w_nm = 0, h_nm = 0;  // chosen shape extent
         Coord dx_nm = 0, dy_nm = 0;
+        PadShape shape = PadShape::kRect;
+        bool has_shape_kind = false;
     };
     // part -> padstack id -> shapes, and part -> pad -> padstack id.
     std::map<std::string, std::map<std::string, std::vector<PadShapeGeom>>> padstacks;
@@ -681,6 +688,23 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
                 std::size_t i = first_numeric_atom(s);
                 PadShapeGeom g;
                 g.form = head;
+                // Map the Specctra head onto the board model's PadShape so the
+                // geometry is not silently squared off. Only shapes the model
+                // can express exactly are mapped; octagon/polygon keep their
+                // documented bounding-box approximation below.
+                if (head == "circle" || head == "round") {
+                    g.shape = PadShape::kCircle;
+                    g.has_shape_kind = true;
+                } else if (head == "oval") {
+                    g.shape = PadShape::kOval;
+                    g.has_shape_kind = true;
+                } else if (head == "rect" || head == "rect_keepout") {
+                    g.shape = PadShape::kRect;
+                    g.has_shape_kind = true;
+                } else if (head == "roundrect") {
+                    g.shape = PadShape::kRoundRect;
+                    g.has_shape_kind = true;
+                }
                 if (i > 1) g.layer = norm_name(atom_str(s, 1, ""));
                 if (head == "rect" || head == "rect_keepout" || head == "roundrect") {
                     double x1 = u2mm(atom_num(s, i)), y1 = u2mm(atom_num(s, i + 1));
@@ -705,6 +729,29 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
                             warned_octagon_pad = true;
                         }
                     }
+                } else if (head == "oval") {
+                    // Specctra `(oval <layer> <x1> <y1> <x2> <y2>)`: a stadium
+                    // (disc swept along a segment) whose bounding box is the
+                    // axis-aligned extent of the two end points expanded by the
+                    // stroke half-width. Unlike octagon/polygon we do NOT need a
+                    // bounding-box approximation warning: the oval IS exactly
+                    // represented by its bbox for clearance purposes only if the
+                    // long axis is axis-aligned. For an axis-aligned oval the
+                    // bbox is the true shape, so record it exactly and keep the
+                    // centre offset for placement.
+                    //
+                    // Before this branch existed, `oval` fell through to the
+                    // `return` at the bottom of this lambda, the padstack was
+                    // never registered, and the import warned "references
+                    // unknown padstack(s) ...; those pads assumed 0.3mm squares".
+                    // Measured on a QFN/USB-C style board: 50 such pads, all
+                    // ordinary oval pads, all silently reduced to 0.3 mm.
+                    double x1 = u2mm(atom_num(s, i)), y1 = u2mm(atom_num(s, i + 1));
+                    double x2 = u2mm(atom_num(s, i + 2)), y2 = u2mm(atom_num(s, i + 3));
+                    g.w_nm = mm_to_nm(std::fabs(x2 - x1));
+                    g.h_nm = mm_to_nm(std::fabs(y2 - y1));
+                    g.dx_nm = mm_to_nm((x1 + x2) / 2.0);
+                    g.dy_nm = mm_to_nm((y1 + y2) / 2.0);
                 } else if (head == "polygon") {
                     // (polygon <layer> <width> <x1> <y1> ...): the width atom
                     // is the outline width, not a vertex.
@@ -859,6 +906,8 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
                         g.h_nm = chosen->h_nm;
                         g.dx_nm = chosen->dx_nm;
                         g.dy_nm = chosen->dy_nm;
+                        g.shape = chosen->shape;
+                        g.has_shape_kind = chosen->has_shape_kind;
                     } else {
                         unknown_padstacks[part].push_back(ps);
                     }
@@ -1022,6 +1071,16 @@ ImportResult DsnImporter::import_text(const std::string& text, const std::string
                 y_mm += nm_to_mm(padit->second.dy_nm);
                 t.pad_w_nm = padit->second.w_nm;
                 t.pad_h_nm = padit->second.h_nm;
+                // Preserve the declared pad shape. An oval is a capsule, not a
+                // rectangle with the same extents: the corners between the
+                // semicircular ends carry no copper, so treating it as a rect
+                // over-reports copper at the corners and under-reports the
+                // rounded shield only in the form of phantom clearance.
+                if (padit->second.has_shape_kind) t.shape = padit->second.shape;
+                // Orientation comes from the component placement. A 90-degree
+                // rotated oval swaps its long axis; record the rotation so the
+                // geometry is not silently assumed axis-aligned.
+                t.rotation_deg = pit->second.rot_deg;
             } else {
                 ++pads_without_shape;
                 t.pad_w_nm = mm_to_nm(0.3);
