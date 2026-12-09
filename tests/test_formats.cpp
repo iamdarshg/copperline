@@ -856,6 +856,31 @@ CT_TEST(kicad_zone_imports_as_plane) {
     // The net-0 zone warns explicitly (never silent).
     CT_CHECK(has_warning(ir.warnings, "zone"));
     CT_CHECK(has_warning(ir.warnings, "warning"));
+    // The cached bbox and edge grid are DERIVED from poly, so they must agree
+    // with the post-translation polygon. They used to be built by
+    // refresh_bounds() while parsing, i.e. BEFORE the importer shifted every
+    // plane by the board origin, leaving them offset by exactly (ox, oy).
+    //
+    // `copper_touch_generic` uses that box as its EXACT prefilter, so a stale
+    // one silently rejects real pad/plane contact before the vertex test.
+    // Measured on esc-console: 48 of 48 planes stale, router reported 185
+    // unconnected terminals where KiCad reported 68 items on the same board.
+    const Rect truth = z.compute_bounds();
+    const Rect* cached = z.bbox_ptr();
+    CT_CHECK(cached != nullptr);
+    if (cached != nullptr) {
+        CT_CHECK(cached->x1 == truth.x1);
+        CT_CHECK(cached->x2 == truth.x2);
+        CT_CHECK(cached->y1 == truth.y1);
+        CT_CHECK(cached->y2 == truth.y2);
+    }
+    // And the bbox really does bound the translated polygon.
+    for (const auto& p : z.poly) {
+        if (cached != nullptr) {
+            CT_CHECK(p.x >= cached->x1 && p.x <= cached->x2);
+            CT_CHECK(p.y >= cached->y1 && p.y <= cached->y2);
+        }
+    }
 }
 
 CT_TEST(kicad_property_reference_keeps_instances_distinct) {

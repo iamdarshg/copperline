@@ -1163,6 +1163,24 @@ class KicadImport {
                 p.x -= mm_to_nm(ox);
                 p.y -= mm_to_nm(oy);
             }
+            // The cached bbox AND the edge grid are derived FROM `poly`, so
+            // translating the polygon above invalidates both. They were built by
+            // refresh_bounds() when the polygon was parsed, i.e. BEFORE this
+            // origin shift, which left every plane's cache offset by exactly
+            // (ox, oy) from its own geometry.
+            //
+            // Consequence, measured on esc-console (origin 44.10,14.00) with
+            // bench/pad_in_plane_probe: 48 of 48 planes had a stale bbox, e.g.
+            // plane 19 cached x[88.74..103.18] y[39.23..49.62] while its real
+            // polygon spanned a different region. `copper_touch_generic` uses
+            // that box as its EXACT prefilter (`bbox->intersects(r)`, documented
+            // as exact precisely because it is assumed to bound the polygon), so
+            // a pad sitting inside the true pour was rejected before any vertex
+            // test: centre_inside=1 but rect_hits=0. That is why the router
+            // reported 185 unconnected terminals (DGND 56) where KiCad reported
+            // 68 items (DGND 5) on the same board, and why plane-access tasks
+            // timed out instead of resolving.
+            z.refresh_bounds();
         }
         // Issue #65: the outline rides the same origin shift as the copper, or
         // the emitted Edge.Cuts would sit offset from the pads it frames.
