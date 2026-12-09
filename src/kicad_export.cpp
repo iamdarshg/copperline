@@ -541,6 +541,23 @@ std::string board_to_kicad_pcb(const Board& board) {
     // Grouping by (net, layer) and writing each island as a separate
     // `filled_polygon` inside a single zone reproduces the authored structure,
     // so the duplicates -- and the priority collision with them -- disappear.
+    // Grouping key: (net, layer) is NOT enough to decide which islands shared one
+    // authored zone. It merged esc-power's 7 separate BATN zones into 2, and a
+    // zero-routing import->export round trip then produced +36 BATN unconnected
+    // items (input 0 -> export 36, every other net unchanged) even though BATN's
+    // 427 segments and 197 vias round-tripped byte-identically. Merging authored
+    // zones rewrites the pour outlines: the writer emits ONE `(polygon ...)` from
+    // the first island while attaching every other island's fill to it, so the
+    // other islands' pour outlines were replaced by the first island's.
+    //
+    // `plane.island` is assigned per FILLED_POLYGON on import, not per authored
+    // zone, so it cannot key the original grouping either. The honest rule is the
+    // conservative one: one output zone per imported island, which is what the
+    // pre-r5f writer did. The duplicate-zone DRC problem that motivated grouping
+    // was real (zones_intersect 10 -> 0) but only occurs when several islands of
+    // one authored zone are re-emitted as overlapping zones; keeping every island
+    // as its own zone reproduces exactly what the input had, and the input is the
+    // authority on its own zone structure.
     std::map<std::pair<NetId, LayerId>, std::vector<const PlaneZone*>> zone_groups;
     for (const PlaneZone* z : planes) zone_groups[{z->net, z->layer}].push_back(z);
     for (const auto& kv : zone_groups) {
@@ -556,6 +573,12 @@ std::string board_to_kicad_pcb(const Board& board) {
         for (const PlaneZone* z : group)
             if (z->poly.size() >= 3) islands.push_back(z);
         if (islands.empty()) continue;
+        // One output zone PER ISLAND: its own outline and its own fill. Merging
+        // them rewrites pour outlines (see the note above the grouping key) and
+        // measurably costs connectivity, so each island reproduces itself.
+        for (const PlaneZone* zi : islands) {
+            const PlaneZone* z0 = zi;
+            const std::vector<const PlaneZone*> one{zi};
         // KiCad writes a single-layer copper zone with the SINGULAR `(layer ...)`
         // and reserves `(layers ...)` for multi-layer zones. Emitting
         // `(layers "F.Cu")` for a one-layer pour makes KiCad read it as a
@@ -574,9 +597,8 @@ std::string board_to_kicad_pcb(const Board& board) {
            << esc(layer_of(z0->layer)) << "\") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
         os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n";
-        // The outline is the first island; the rest are pure fill islands.
         os << "    (polygon (pts";
-        for (const auto& p : islands.front()->poly)
+        for (const auto& p : zi->poly)
             os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
         os << "))\n";
         // One `filled_polygon` per island, all inside the single zone. The fill
@@ -596,13 +618,12 @@ std::string board_to_kicad_pcb(const Board& board) {
         // fabricating, exactly as for any routed board. That refill is what
         // recomputes the copper around the traces this router committed, which
         // is precisely the semantic `PlaneZone::refill` records.
-        for (const PlaneZone* z : islands) {
-            os << "    (filled_polygon (layer \"" << esc(layer_of(z->layer)) << "\") (pts";
-            for (const auto& p : z->poly)
-                os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
-            os << "))\n";
-        }
+        os << "    (filled_polygon (layer \"" << esc(layer_of(zi->layer)) << "\") (pts";
+        for (const auto& p : zi->poly)
+            os << " (xy " << mm_str(p.x) << " " << mm_str(p.y) << ")";
+        os << "))\n";
         os << "  )\n";
+        }
     }
 
     // ---- keepout rule areas ----

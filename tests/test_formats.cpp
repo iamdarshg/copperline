@@ -1777,7 +1777,27 @@ CT_TEST(kicad_zone_roundtrip_preserves_pour) {
 // same-net zones at equal priority that overlap are a hard DRC error -- the
 // board came back with 10 the input never had:
 //   "Copper zones intersect (intersecting zones must have distinct priorities)"
-CT_TEST(kicad_same_net_zone_islands_group_into_one_zone) {
+// Islands of one net on one layer are emitted as SEPARATE zones, each with its
+// own outline and its own fill.
+//
+// Round 5 grouped them into ONE `(zone ...)` per (net, layer) with several
+// `(filled_polygon ...)` blocks, to fix a real DRC problem (same-net zones at
+// equal implicit priority overlapping -> "zones_intersect", 10 on esc-power).
+// That fixed the DRC count but rewrote the POUR OUTLINES: the writer emitted a
+// single `(polygon ...)` taken from the first island and attached every other
+// island's fill to it, so the other islands lost their own outline.
+//
+// Measured on esc-power with a pure import->export round trip and ZERO routing
+// (`route --timeout 1`):
+//   input 47 unconnected  ->  grouped 66  ->  per-island 46
+// BATN alone: input 0 -> grouped 36 -> per-island 0, while BATN's 427 segments
+// and 197 vias round-tripped byte-identically. esc-power authors 7 separate BATN
+// zones (6 on F.Cu, ... at priority 1) and grouping collapsed them to 2.
+//
+// `plane.island` is per FILLED_POLYGON, not per authored zone, so it cannot
+// recover the original grouping either. Emitting one zone per island reproduces
+// the input's own structure, which is the authority here.
+CT_TEST(kicad_zone_islands_keep_their_own_outline) {
     Board b;
     b.layers.push_back({0, "F.Cu"});
     b.layers.push_back({3, "B.Cu"});
@@ -1789,8 +1809,7 @@ CT_TEST(kicad_same_net_zone_islands_group_into_one_zone) {
     gnd.id = 0;
     gnd.name = "GND";
     b.nets.push_back(gnd);
-    // Three islands on the SAME net and layer: they must collapse to ONE zone
-    // carrying three `filled_polygon` blocks, not three zones.
+    // Three islands on the SAME net and layer, at distinct places.
     for (int i = 0; i < 3; ++i) {
         PlaneZone z;
         z.id = i;
@@ -1802,8 +1821,6 @@ CT_TEST(kicad_same_net_zone_islands_group_into_one_zone) {
         z.island = i;
         b.planes.push_back(z);
     }
-    // Plus one island on another layer: a DIFFERENT (net, layer) key, so it
-    // must stay its own zone.
     PlaneZone z2;
     z2.id = 9;
     z2.net = 0;
@@ -1818,22 +1835,19 @@ CT_TEST(kicad_same_net_zone_islands_group_into_one_zone) {
         while ((at = text.find(needle, at)) != std::string::npos) { ++n; at += needle.size(); }
         return n;
     };
-    // Exactly two zones: one for (GND, F.Cu), one for (GND, B.Cu).
-    CT_CHECK(count("(zone (net") == 2);
-    // A single-layer copper zone uses the SINGULAR `(layer ...)`. KiCad reserves
-    // `(layers ...)` for multi-layer zones; the plural form on a one-layer pour
-    // is not what KiCad or this importer writes for authored copper.
-    CT_CHECK(count("(zone (net 1) (net_name \"GND\") (layer \"") == 2);
+    // Four zones, not two: every island keeps its own outline.
+    CT_CHECK(count("(zone (net 1) (net_name \"GND\") (layer \"") == 4);
     CT_CHECK(count("(zone (net 1) (net_name \"GND\") (layers \"") == 0);
-    // All four fill islands survive as fills -- grouping must not drop copper.
+    // Exactly one fill per zone -- no island's fill is bundled into another.
     CT_CHECK(count("(filled_polygon") == 4);
-    // Round-trip: still four plane islands after re-import (the importer splits
-    // per filled_polygon, which is the input granularity it expects).
+    // Each zone's outline is its OWN island, so the first two differ.
+    CT_CHECK(text.find("(xy 2.000000 2.000000)") != std::string::npos);
+    CT_CHECK(text.find("(xy 8.000000 2.000000)") != std::string::npos);
+    // Round-trip: all four islands survive re-import.
     KicadPcbImporter kicad;
-    ImportResult re = kicad.import_text(text, "grouped.kicad_pcb");
+    ImportResult re = kicad.import_text(text, "islands.kicad_pcb");
     CT_CHECK(re.board.planes.size() == 4);
 }
-
 CT_TEST(kicad_route_export_verify) {
     // `route board.kicad_pcb --output routed.kicad_pcb` then verify it.
     ImportResult ir = import_board_auto(fixture("minimal.kicad_pcb"));
