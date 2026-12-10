@@ -644,6 +644,21 @@ struct Board {
     // item: measured on edf-esc, using a pad origin turned 81 `courtyards_overlap`
     // errors into 111 because the courtyards no longer landed over their parts.
     std::map<std::string, Point> component_origin;
+    // UNFILLED copper zones, carried through verbatim as s-expr text.
+    //
+    // A zone with no `filled_polygon` is a boundary waiting for KiCad to fill it.
+    // The importer must NOT treat that outline as solid copper -- doing so
+    // fabricates clearance violations, as its comment records. But dropping the
+    // zone entirely is a different mistake: kicad-cli REFILLS zones before
+    // grading, so an unfilled zone contributes real connectivity to DRC.
+    //
+    // Measured on edf-esc, which authors 11 zones and ZERO filled_polygon
+    // blocks: a `route --timeout 1` round trip fixed 63 unconnected pairs and
+    // NEWLY opened 63, netting exactly zero. The new ones were on the plane nets
+    // (BAT_B- 46, BAT_B+ 16, GND 8, MOTOR_* 24) -- QB10.1 to QB16.1 was connected
+    // in the input purely through the BAT_B- zone, and the export had no zones
+    // left to refill. The router was not disconnecting anything; the writer was.
+    std::vector<std::string> unfilled_zones;
     std::vector<TraceSeg> traces;  // committed copper (pre-routed + routed)
     std::vector<Via> vias;
     std::vector<Keepout> keepouts;

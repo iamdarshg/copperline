@@ -851,6 +851,15 @@ class KicadImport {
                  "resolved; zones need (net N)/(net_name ..) and a copper layer)");
             return;
         }
+        // A zone spanning several layers must be carried ONCE, not once per
+        // layer: the loop below visits each layer and would otherwise emit
+        // duplicate copies of the same zone block.
+        if (fills_by_layer.empty()) {
+            result_.board.unfilled_zones.push_back(to_sexpr_text(*z));
+            warn("copper zone carried through UNFILLED (not used for routing) on " +
+                 std::to_string(copper.size()) + " layer(s)");
+            return;
+        }
         bool any = false;
         for (LayerId lid : copper) {
             // Only a real copper fill counts as copper. An UNFILLED zone has

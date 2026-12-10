@@ -723,6 +723,13 @@ std::string board_to_kicad_pcb(const Board& board, const KicadWriteOptions& opts
            << " " << mm_str(k.rect.y2) << ")))\n  )\n";
     }
 
+    // Carry unfilled zones through so kicad-cli can REFILL them. They are not
+    // copper in this model (an outline is not a pour), but DRC refills zones
+    // before grading, and those refills are real connectivity. Dropping them
+    // made the round trip a wash: 63 opens fixed, 63 newly opened, all on the
+    // plane nets the zones had been joining.
+    for (const auto& zt : board.unfilled_zones) os << "  " << zt << "\n";
+
     os << ")\n";
     return os.str();
 }

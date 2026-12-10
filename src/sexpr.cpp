@@ -172,7 +172,43 @@ bool atom_is_bare(const std::string& a) {
 }
 
 void append_atom(std::string& out, const std::string& a) {
-    if (atom_is_bare(a)) {
+    // Quote only where the syntax REQUIRES it, and preserve the authored
+    // distinction otherwise. Three failure modes, each measured:
+    //
+    //   * A numeric token must stay bare. `(net "7")` and `(xy "0.6" "0.6")`
+    //     both make the file unloadable.
+    //   * A keyword-valued atom must stay bare too -- `(hatch edge 0.5)` and
+    //     `(fill yes ...)`. Quoting them is just as fatal as quoting a number.
+    //   * A layer name like `In2.Cu` must be QUOTED. Left bare it parses as a
+    //     symbol, and a carried-through zone silently detaches from its layer.
+    //
+    // The distinguishing property is not "looks numeric" but "contains a
+    // character that cannot appear in a bare symbol". Only `[A-Za-z0-9_]` is
+    // safe unquoted; anything else (a dot, a dash, a space, a bracket) gets
+    // quoted and escaped.
+    bool bare = !a.empty();
+    for (char c : a) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_';
+        if (!ok) {
+            bare = false;
+            break;
+        }
+    }
+    if (bare) {
+        out += a;
+        return;
+    }
+    // A plain number may keep a leading '-' and a single '.'.
+    bool numeric = !a.empty();
+    int dots = 0;
+    for (std::size_t i = 0; i < a.size() && numeric; ++i) {
+        char c = a[i];
+        if (c == '-' && i == 0) continue;
+        if (c == '.') { ++dots; if (dots > 1) numeric = false; continue; }
+        if (c < '0' || c > '9') numeric = false;
+    }
+    if (numeric) {
         out += a;
         return;
     }
@@ -201,7 +237,16 @@ std::string to_sexpr_text(const SexprNode& node) {
     out += '(';
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (i != 0) out += ' ';
-        out += to_sexpr_text(*node.children[i]);
+        // The HEAD of a list is the construct's keyword -- `zone`, `layer`,
+        // `pts`, `xy`, `fp_rect` -- and KiCad requires it BARE. Quoting it
+        // produces `("zone" ...)` and the whole file fails to load, which is
+        // how an always-quote serializer broke every export. Only the atoms
+        // that carry VALUES are quoted.
+        const SexprNode& child = *node.children[i];
+        if (i == 0 && child.is_atom)
+            out += child.atom;
+        else
+            out += to_sexpr_text(child);
     }
     out += ')';
     return out;

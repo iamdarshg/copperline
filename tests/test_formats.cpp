@@ -2915,4 +2915,73 @@ CT_TEST(kicad_footprint_graphics_and_pad_plating_roundtrip) {
     CT_CHECK(re.board.component_graphics.count("H1") == 1);
 }
 
+// An unfilled zone survives the round trip, and the writer emits atoms KiCad
+// will actually load.
+//
+// A zone with no `filled_polygon` is a boundary waiting for a refill. The
+// importer is right not to model it as copper -- that fabricates clearance
+// violations -- but dropping it entirely loses the zone, and with it any
+// connectivity a refill would have provided.
+//
+// Measured on edf-esc, which authors 11 zones and ZERO filled_polygon blocks: a
+// `route --timeout 1` round trip fixed 63 unconnected pairs and newly opened 63,
+// exactly on the plane nets (BAT_B- 46, BAT_B+ 16, GND 8, MOTOR_* 24). QB10.1 to
+// QB16.1 was connected in the input solely through the BAT_B- zone.
+//
+// The serializer is where this gets dangerous, and it took three tries:
+//   quoting everything        -> `("zone" ...)`, file unloadable
+//   quoting all numbers       -> `(net "7")`, file unloadable
+//   quoting non-numerics only -> `(hatch "edge" 0.5)`, file unloadable
+//   bare [A-Za-z0-9_], bare numbers, quote the rest  -> loads
+// `(layer "In2.Cu")` must stay QUOTED: left bare it parses as a symbol and the
+// zone detaches from its layer.
+CT_TEST(kicad_unfilled_zone_roundtrip_and_sexpr_quoting) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 7 \"BAT_A-\")\n"
+        "  (gr_line (start 0 0) (end 40 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 0) (end 40 30) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 30) (end 0 30) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 30) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        // A zone with a polygon but NO filled_polygon: unfilled.
+        "  (zone (net 7) (net_name \"BAT_A-\") (layer \"In1.Cu\") (hatch edge 0.5)\n"
+        "    (connect_pads (clearance 0.25)) (min_thickness 0.25)\n"
+        "    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.8))\n"
+        "    (polygon (pts (xy 0.6 0.6) (xy 39.4 0.6) (xy 39.4 57.4) (xy 0.6 57.4)))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "unfilled.kicad_pcb");
+    // Carried out of the model, not into it: no plane, one preserved block.
+    CT_CHECK(ir.board.planes.empty());
+    CT_CHECK(ir.board.unfilled_zones.size() == 1);
+
+    const std::string text = board_to_kicad_pcb(ir.board);
+    // The zone is present...
+    CT_CHECK(text.find("(zone (net 7)") != std::string::npos);
+    // ...its layer is QUOTED (bare `In1.Cu` would detach it)...
+    CT_CHECK(text.find("(layer \"In1.Cu\")") != std::string::npos);
+    CT_CHECK(text.find("(layer In1.Cu)") == std::string::npos);
+    // ...its numbers are BARE...
+    CT_CHECK(text.find("(net 7)") != std::string::npos);
+    CT_CHECK(text.find("(xy 0.6 0.6)") != std::string::npos);
+    CT_CHECK(text.find("(net \"7\")") == std::string::npos);
+    // ...and its keyword-valued atoms are BARE.
+    CT_CHECK(text.find("(hatch edge 0.5)") != std::string::npos);
+    CT_CHECK(text.find("(fill yes ") != std::string::npos);
+    CT_CHECK(text.find("\"edge\"", 0) == std::string::npos);
+    // The construct keyword itself must never be quoted.
+    CT_CHECK(text.find("(\"zone\"") == std::string::npos);
+
+    // Re-import finds the zone again.
+    ImportResult re = kicad.import_text(text, "unfilled_rt.kicad_pcb");
+    CT_CHECK(re.board.unfilled_zones.size() == 1);
+    CT_CHECK(re.board.planes.empty());
+}
+
 int main() { return copperline::test::run_all_tests(); }
