@@ -32,7 +32,8 @@ class Lexer {
     explicit Lexer(const std::string& text) : s_(text) {}
 
     // Returns false at end of input.
-    bool next(std::string& token, bool& is_paren) {
+    bool next(std::string& token, bool& is_paren, bool& was_quoted) {
+        was_quoted = false;
         skip_space_and_comments();
         if (pos_ >= s_.size()) return false;
         char c = s_[pos_];
@@ -57,6 +58,7 @@ class Lexer {
             }
             token = parse_quoted();
             is_paren = false;
+            was_quoted = true;
             return true;
         }
         std::size_t start = pos_;
@@ -131,8 +133,9 @@ class Parser {
     bool have_ = false;
     std::string token_;
     bool is_paren_ = false;
+    bool was_quoted_ = false;
 
-    void advance() { have_ = lex_.next(token_, is_paren_); }
+    void advance() { have_ = lex_.next(token_, is_paren_, was_quoted_); }
 
     std::unique_ptr<SexprNode> parse_node() {
         if (!have_) throw std::runtime_error("unexpected end of s-expr");
@@ -150,6 +153,7 @@ class Parser {
             throw std::runtime_error("unexpected ')' in s-expr");
         }
         auto node = SexprNode::atom_node(token_);
+        node->quoted = was_quoted_;
         advance();
         return node;
     }
@@ -171,44 +175,20 @@ bool atom_is_bare(const std::string& a) {
     return true;
 }
 
-void append_atom(std::string& out, const std::string& a) {
-    // Quote only where the syntax REQUIRES it, and preserve the authored
-    // distinction otherwise. Three failure modes, each measured:
+void append_atom(std::string& out, const std::string& a, bool quoted) {
+    // Re-emit with the SAME quoting the source used. Guessing from characters
+    // cannot work, and every wrong guess was a shipped bug:
     //
-    //   * A numeric token must stay bare. `(net "7")` and `(xy "0.6" "0.6")`
-    //     both make the file unloadable.
-    //   * A keyword-valued atom must stay bare too -- `(hatch edge 0.5)` and
-    //     `(fill yes ...)`. Quoting them is just as fatal as quoting a number.
-    //   * A layer name like `In2.Cu` must be QUOTED. Left bare it parses as a
-    //     symbol, and a carried-through zone silently detaches from its layer.
+    //   * `(net_name GND)` -- `GND` is a string field, but it looks exactly like
+    //     the keyword `yes`. A character test leaves it bare and KiCad rejects
+    //     the zone. This is what silently dropped 7 of edf-esc's 11 zones.
+    //   * `(layer "In2.Cu)` must be quoted, same reason, and a bare `In2.Cu`
+    //     additionally reads as a symbol rather than a layer name.
+    //   * `(net "7")` and `(xy "0.6" "0.6")` -- numbers must stay bare.
     //
-    // The distinguishing property is not "looks numeric" but "contains a
-    // character that cannot appear in a bare symbol". Only `[A-Za-z0-9_]` is
-    // safe unquoted; anything else (a dot, a dash, a space, a bracket) gets
-    // quoted and escaped.
-    bool bare = !a.empty();
-    for (char c : a) {
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                        (c >= '0' && c <= '9') || c == '_';
-        if (!ok) {
-            bare = false;
-            break;
-        }
-    }
-    if (bare) {
-        out += a;
-        return;
-    }
-    // A plain number may keep a leading '-' and a single '.'.
-    bool numeric = !a.empty();
-    int dots = 0;
-    for (std::size_t i = 0; i < a.size() && numeric; ++i) {
-        char c = a[i];
-        if (c == '-' && i == 0) continue;
-        if (c == '.') { ++dots; if (dots > 1) numeric = false; continue; }
-        if (c < '0' || c > '9') numeric = false;
-    }
-    if (numeric) {
+    // The parser now records whether each token was quoted, so the writer does
+    // not have to infer anything.
+    if (!quoted) {
         out += a;
         return;
     }
@@ -231,22 +211,17 @@ void append_atom(std::string& out, const std::string& a) {
 std::string to_sexpr_text(const SexprNode& node) {
     std::string out;
     if (node.is_atom) {
-        append_atom(out, node.atom);
+        append_atom(out, node.atom, node.quoted);
         return out;
     }
     out += '(';
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (i != 0) out += ' ';
-        // The HEAD of a list is the construct's keyword -- `zone`, `layer`,
-        // `pts`, `xy`, `fp_rect` -- and KiCad requires it BARE. Quoting it
-        // produces `("zone" ...)` and the whole file fails to load, which is
-        // how an always-quote serializer broke every export. Only the atoms
-        // that carry VALUES are quoted.
-        const SexprNode& child = *node.children[i];
-        if (i == 0 && child.is_atom)
-            out += child.atom;
-        else
-            out += to_sexpr_text(child);
+        // Every atom re-emits with its authored quoting, HEAD included. A
+        // list's head is the construct keyword (`zone`, `fp_rect`) and is
+        // therefore bare in the source, so it comes back bare without needing
+        // a special case -- and a head that WAS quoted is preserved too.
+        out += to_sexpr_text(*node.children[i]);
     }
     out += ')';
     return out;

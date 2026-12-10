@@ -14,6 +14,12 @@ namespace copperline {
 struct SexprNode {
     bool is_atom = true;
     std::string atom;  // valid when is_atom
+    // Whether the token was QUOTED in the source. Re-emitting has to preserve
+    // this: KiCad requires string-valued fields quoted even when the text would
+    // be a legal bare symbol. `(net_name GND)` and `(layer In1.Cu)` are both
+    // wrong; `(net_name "GND")` and `(layer "In1.Cu")` are right. Inferring
+    // from the characters cannot tell `GND` (a string) from `yes` (a keyword).
+    bool quoted = false;
     std::vector<std::unique_ptr<SexprNode>> children;  // valid when !is_atom
 
     static std::unique_ptr<SexprNode> atom_node(const std::string& a) {

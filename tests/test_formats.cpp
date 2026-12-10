@@ -2967,6 +2967,12 @@ CT_TEST(kicad_unfilled_zone_roundtrip_and_sexpr_quoting) {
     // ...its layer is QUOTED (bare `In1.Cu` would detach it)...
     CT_CHECK(text.find("(layer \"In1.Cu\")") != std::string::npos);
     CT_CHECK(text.find("(layer In1.Cu)") == std::string::npos);
+    // ...and so is every STRING field, even one that would be a legal bare
+    // symbol. `GND` and `MOTOR_A_U` are strings, not keywords like `yes`, and
+    // character-shape cannot tell them apart: leaving them bare made KiCad
+    // reject the zone, silently dropping 7 of edf-esc s 11 zones.
+    CT_CHECK(text.find("(net_name \"BAT_A-\")") != std::string::npos);
+    CT_CHECK(text.find("(net_name BAT_A-)") == std::string::npos);
     // ...its numbers are BARE...
     CT_CHECK(text.find("(net 7)") != std::string::npos);
     CT_CHECK(text.find("(xy 0.6 0.6)") != std::string::npos);
