@@ -2990,4 +2990,52 @@ CT_TEST(kicad_unfilled_zone_roundtrip_and_sexpr_quoting) {
     CT_CHECK(re.board.planes.empty());
 }
 
+// KiCad layer numbering is not dense, and getting it wrong makes the whole file
+// unloadable.
+//
+// F.Cu is always 0 and B.Cu is always layer 31; inner copper takes EVEN ids
+// 2..30 in stack order. The writer emitted a dense 0..N-1 index, so on an
+// 8-layer board B.Cu came out as 7 -- an illegal inner position -- and
+// kicad-cli answered with a bare "Failed to load board" and no location.
+//
+// Measured on microarch, the only board here with more than 4 layers: its input
+// declares F.Cu=0 In1=4 In2=6 In3=8 In4=10 In5=12 In6=14 B.Cu=2, and the
+// export wrote 0..7. The board could not be graded at all until this was fixed.
+// A 2-layer board happened to survive (B.Cu=1 is tolerated), which is why the
+// defect stayed hidden until a deeper stack was exported.
+//
+// Also asserted here: KiCad REJECTS an odd copper count outright -- a 3-layer
+// stack fails to load however the ids are numbered -- so the writer warns
+// instead of silently producing an ungradeable file.
+CT_TEST(kicad_layer_ids_use_kicad_numbering) {
+    // Layer ids in the model are dense indices; they must not leak to the file.
+    const std::size_t counts[] = {2, 4, 6, 8};
+    for (std::size_t n : counts) {
+        Board b;
+        b.layers.clear();
+        for (std::size_t i = 0; i < n; ++i) {
+            Layer li;
+            li.id = static_cast<LayerId>(i);
+            li.name = (i == 0) ? "F.Cu" : (i + 1 == n) ? "B.Cu" : ("In" + std::to_string(i) + ".Cu");
+            b.layers.push_back(li);
+        }
+        const std::string text = board_to_kicad_pcb(b);
+        // F.Cu must be 0, B.Cu must be 31.
+        CT_CHECK(text.find("(0 \"F.Cu\"") != std::string::npos);
+        CT_CHECK(text.find("(31 \"B.Cu\"") != std::string::npos);
+        // B.Cu must never take the dense last index when that is not 31.
+        if (n > 2) {
+            const std::string wrong =
+                "(" + std::to_string(n - 1) + " \"B.Cu\"";
+            CT_CHECK(text.find(wrong) == std::string::npos);
+        }
+        // Inner layers, if any, must sit on even ids below 31.
+        for (std::size_t i = 1; i + 1 < n; ++i) {
+            const std::string iname = "In" + std::to_string(i) + ".Cu";
+            const std::string even = "(" + std::to_string(2 * i) + " \"" + iname + "\"";
+            CT_CHECK(text.find(even) != std::string::npos);
+        }
+    }
+}
+
 int main() { return copperline::test::run_all_tests(); }

@@ -96,8 +96,40 @@ std::string board_to_kicad_pcb(const Board& board, const KicadWriteOptions& opts
     os << "(kicad_pcb (version 20230101) (generator copperline) (general)\n";
     os << "  (paper \"A4\")\n";
     os << "  (layers\n";
-    for (std::size_t i = 0; i < board.layers.size(); ++i) {
-        os << "    (" << i << " \"" << esc(board.layers[i].name) << "\" signal)\n";
+    // KiCad layer numbering is NOT dense. F.Cu is always 0, B.Cu is always 31,
+    // and inner copper layers take EVEN ids 2..30 in stack order. Emitting a
+    // dense 0..N-1 index instead -- which this did -- puts B.Cu at N-1, an
+    // illegal inner position, and kicad-cli rejects the whole file with a bare
+    // "Failed to load board".
+    //
+    // Measured on microarch, the only 8-layer board here: its input declares
+    //   F.Cu=0 In1=4 In2=6 In3=8 In4=10 In5=12 In6=14 B.Cu=2
+    // and the export wrote 0..7 with B.Cu=7, so the board would not load at
+    // all. 2- and 4-layer boards happened to survive because N-1 landed on a
+    // legal slot (B.Cu=3, 6-inner... ) -- which is why this went unnoticed
+    // until a board with more layers than that was exported.
+    const std::size_t n_layers = board.layers.size();
+    for (std::size_t i = 0; i < n_layers; ++i) {
+        int lid;
+        if (i == 0) {
+            lid = 0;                                    // F.Cu
+        } else if (i + 1 == n_layers) {
+            lid = 31;                                   // B.Cu
+        } else if (i <= 15) {
+            lid = static_cast<int>(2 * i);               // inner: 2,4,...,30
+        } else {
+            lid = 31;  // absurd stack; keep it loadable rather than overflow
+        }
+        os << "    (" << lid << " \"" << esc(board.layers[i].name) << "\" signal)\n";
+    }
+    // KiCad needs an EVEN number of copper layers; a 3-layer stack is rejected
+    // outright ("Failed to load board"). Insist on evenness by giving the user a
+    // diagnosable warning rather than silently writing an unloadable board.
+    if (n_layers >= 3 && (n_layers % 2) == 1) {
+        std::fprintf(stderr,
+                     "warn: exporting a %zu-layer stack; KiCad requires an even "
+                     "copper count and may refuse this board\n",
+                     n_layers);
     }
     os << "  )\n";
     os << "  (setup)\n";
