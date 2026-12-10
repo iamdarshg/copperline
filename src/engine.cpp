@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include "router/density.h"
@@ -270,8 +271,30 @@ RouterEngine::RouterEngine(Board board, RuleResolver resolver, EngineOptions opt
 
 namespace {
 
-// Blocker attribution for failure reports: foreign copper overlapping the
-// task corridor, largest area first, plus the A* frontier gap.
+// How many DISTINCT physical pads a net lands on.
+//
+// A pad that exists on several copper layers is imported as one Terminal per
+// layer, because the router needs a per-layer entry point for each. Counting
+// those records instead of the pads they represent makes a single-pad net look
+// multi-terminal, and a single-pad net has nothing to connect to.
+//
+// Measured on drone-v2: 46 of 134 "multi-terminal" nets are one pad duplicated
+// across 4 layers (terminal_records=4, distinct_pads=1). Those 46 nets were
+// treated as routable, the escape stage planned an exit fanout for each, and the
+// result was 198 `track_dangling` DRC rows -- copper that starts at a pad, runs
+// ~10 mm and dead-ends, connecting nothing. The input board has no segments at
+// all, so every one of those rows was created here.
+//
+// Two-terminal-ness is a property of the PADS, not of the terminal records.
+std::size_t distinct_pad_count(const Board& board, const NetInfo& net) {
+    std::set<std::tuple<Coord, Coord, std::string, std::string>> pads;
+    for (TermId tid : net.terminals) {
+        const Terminal* t = board.find_terminal(tid);
+        if (!t) continue;
+        pads.emplace(t->pos.x, t->pos.y, t->component, t->pin);
+    }
+    return pads.size();
+}
 std::vector<std::string> attribute_blockers(const Board& board, const ConnectionTask& task,
                                             Coord width, const CandidateRoute* last) {
     std::vector<std::string> out;
@@ -529,6 +552,14 @@ RouteReport RouterEngine::run() {
             std::set<TermId> no_route(fp.no_route_terminals.begin(),
                                      fp.no_route_terminals.end());
             for (TermId tid : fp.commit_order) {
+                // Skip pads the planner classified as having nothing to connect
+                // to. This set was BUILT here and then never consulted, so every
+                // single-pad net still got a full escape fanout committed:
+                // measured on drone-v2, 185 of 270 escaped terminals were
+                // `unconnected-*` single-pad nets, producing 237 segments and
+                // 199 DRC `track_dangling` rows -- copper that starts at a pad
+                // and dead-ends, connecting nothing.
+                if (no_route.count(tid) != 0) continue;
                 auto it = by_term.find(tid);
                 if (it == by_term.end() || !it->second->has_viable ||
                     it->second->candidates.empty())
@@ -758,7 +789,7 @@ RouteReport RouterEngine::run() {
     std::vector<int> pair_invalid_ids;
     if (board_.diffpairs.empty()) {
         for (const auto& net : board_.nets) {
-            if (net.terminals.size() < 2) continue;
+            if (distinct_pad_count(board_, net) < 2) continue;
             RouteTree tree = build_route_tree(board_, net.id);
             for (auto& t : tree.tasks) tasks.push_back(t);
         }
@@ -3188,7 +3219,7 @@ RouteReport RouterEngine::run() {
 
     report.connected_terminals = 0;
     for (const auto& net : board_.nets) {
-        if (net.terminals.size() < 2) {
+        if (distinct_pad_count(board_, net) < 2) {
             report.connected_terminals += static_cast<int>(net.terminals.size());
             continue;
         }

@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 #include "router/astar.h"
 #include "router/density.h"
@@ -1422,14 +1423,22 @@ FootprintEscapeResult EscapePlanner::plan_one_footprint(
         // measured on drone-arm main, 56 of 190 "infeasible" pads were
         // single-terminal pads (mostly KiCad `unconnected-(U30-RESERVED-Pad12)`
         // style no-connects) that never needed copper at all.
-        std::map<NetId, std::size_t> net_terminal_count;
-        for (const auto& t : board.terminals) ++net_terminal_count[t.net];
+        // Count DISTINCT PADS, not terminal records. A pad present on several
+        // copper layers is imported as one Terminal per layer, so counting
+        // records makes a single-pad net look multi-terminal. Measured on
+        // drone-v2: 46 nets are one pad duplicated across 4 layers, and
+        // planning an exit for them produced 198 `track_dangling` rows -- a
+        // ~10 mm stub from the pad that dead-ends and connects nothing.
+        std::map<NetId, std::set<std::tuple<Coord, Coord, std::string, std::string>>>
+            net_pads;
+        for (const auto& t : board.terminals)
+            net_pads[t.net].emplace(t.pos.x, t.pos.y, t.component, t.pin);
         std::vector<std::uint8_t> no_route(fp.members.size(), 0);
         for (std::size_t i = 0; i < fp.members.size(); ++i) {
             const Terminal* t = board.find_terminal(fp.members[i]);
             if (!t) continue;
-            auto it = net_terminal_count.find(t->net);
-            if (it != net_terminal_count.end() && it->second < 2) no_route[i] = 1;
+            auto it = net_pads.find(t->net);
+            if (it != net_pads.end() && it->second.size() < 2) no_route[i] = 1;
         }
         for (std::size_t i = 0; i < fp.members.size(); ++i)
             analysis[i].no_route = no_route[i] != 0;

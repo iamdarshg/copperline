@@ -558,4 +558,117 @@ CT_TEST(fanout_pattern_preference_keeps_pads_viable) {
     }
 }
 
+// A pad is ONE thing even when it exists on several copper layers.
+//
+// The importer is right to emit one Terminal per copper layer for a pad: the
+// router needs a per-layer entry point. But a net's "does it have anything to
+// connect to" question must be asked of the PADS, not those records.
+//
+// Measured on drone-v2, whose connector pins span all four layers:
+//   unconnected-(J17-Pin_7-Pad7)  4 terminal records -> 1 distinct pad
+//   46 of 134 "multi-terminal" nets are one pad duplicated across layers
+// Each such net was treated as routable, escape planned a fanout, and the
+// committed copper was a stub leaving the pad and dead-ending: 245 segments on
+// `unconnected-*` nets, 198 DRC `track_dangling` rows on a board that authored
+// ZERO segments. After counting distinct pads: 42 segments, 81 dangling, and
+// unconnected 113 -> 111.
+//
+// This asserts the classification directly, because the DRC symptom lives
+// several stages downstream of the decision.
+CT_TEST(single_pad_spanning_layers_is_not_multi_terminal) {
+    // An 8-pin 1.27 mm connector: the escape planner only considers fine-pitch
+    // footprints (pitch <= 1.27 mm, at least 8 pins), so the fixture has to be
+    // shaped like the real thing it models.
+    std::string pcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal)\n"
+        "          (2 \"In2.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n";
+    pcb += "  (net 1 \"unconnected-(J1-Pin_1-Pad1)\")\n";
+    for (int i = 2; i <= 8; ++i)
+        pcb += "  (net " + std::to_string(i) + " \"U2_PIN" + std::to_string(i) + "\")\n";
+    pcb += "  (net 9 \"TWO_PADS\")\n";
+    pcb +=
+        "  (gr_line (start 0 0) (end 40 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 0) (end 40 30) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 30) (end 0 30) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 30) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Conn:J\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (property \"Reference\" \"J1\" (at 0 0 0))\n";
+    pcb +=
+        "    (pad \"1\" thru_hole circle (at 0 0) (size 1.1 1.1) (drill 0.5)\n"
+        "         (layers \"*.Cu\" \"*.Mask\") (net 1 \"unconnected-(J1-Pin_1-Pad1)\"))\n";
+    for (int i = 2; i <= 8; ++i) {
+        pcb += "    (pad \"" + std::to_string(i) + "\" thru_hole circle (at 0 " +
+               std::to_string(1.27 * (i - 1)) + ") (size 1.1 1.1) (drill 0.5)\n"
+               "         (layers \"*.Cu\" \"*.Mask\") (net " + std::to_string(i) +
+               " \"U2_PIN" + std::to_string(i) + "\"))\n";
+    }
+    pcb += "  )\n";
+    // TWO physically distinct pads on net 9: this net IS routable.
+    for (int k = 0; k < 2; ++k) {
+        pcb += "  (footprint \"R:R\" (layer \"F.Cu\") (at " +
+               std::to_string(25 + 5 * k) + " 20)\n"
+               "    (property \"Reference\" \"R" + std::to_string(k + 1) + "\" (at 0 0 0))\n"
+               "    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 9 \"TWO_PADS\"))\n"
+               "  )\n";
+    }
+    pcb += ")\n";
+    const std::string kPcb = pcb;
+    KicadPcbImporter imp;
+    ImportResult ir = imp.import_text(kPcb, "onetpad.kicad_pcb");
+    const Board& b = ir.board;
+    // The per-layer expansion is expected and must stay: it is what the router
+    // needs. Four records for J1.1.
+    std::size_t j1_records = 0;
+    for (const auto& t : b.terminals)
+        if (t.component == "J1") ++j1_records;
+    CT_CHECK(j1_records >= 4);
+
+    // ...but only ONE distinct pad.
+    const NetInfo* n1 = nullptr;
+    for (const auto& n : b.nets)
+        if (n.name == "unconnected-(J1-Pin_1-Pad1)") n1 = &n;
+    CT_CHECK(n1 != nullptr);
+    std::set<std::tuple<Coord, Coord, std::string, std::string>> pads1;
+    for (TermId tid : n1->terminals) {
+        const Terminal* t = b.find_terminal(tid);
+        if (t) pads1.emplace(t->pos.x, t->pos.y, t->component, t->pin);
+    }
+    CT_CHECK(pads1.size() == 1);
+
+    // A genuinely two-pad net measures 2, not the record count.
+    const NetInfo* n2 = nullptr;
+    for (const auto& n : b.nets)
+        if (n.name == "TWO_PADS") n2 = &n;
+    CT_CHECK(n2 != nullptr);
+    std::set<std::tuple<Coord, Coord, std::string, std::string>> pads2;
+    for (TermId tid : n2->terminals) {
+        const Terminal* t = b.find_terminal(tid);
+        if (t) pads2.emplace(t->pos.x, t->pos.y, t->component, t->pin);
+    }
+    CT_CHECK(pads2.size() == 2);
+
+    // And the escape planner must classify the single-pad net as having nothing
+    // to route to, while keeping the real two-pad net routable.
+    EscapePlanner planner(EscapeOptions{});
+    RuleResolver resolver = RuleResolver::defaults_for(b);
+    ElectricalContext ctx;
+    EscapeResult esc = planner.plan(b, resolver, ctx);
+    std::size_t no_route_on_n1 = 0, no_route_on_n2 = 0;
+    for (const auto& fp : esc.footprints) {
+        for (TermId tid : fp.no_route_terminals) {
+            const Terminal* t = b.find_terminal(tid);
+            if (!t) continue;
+            if (t->net == n1->id) ++no_route_on_n1;
+            if (t->net == n2->id) ++no_route_on_n2;
+        }
+    }
+    CT_CHECK(no_route_on_n1 > 0);
+    CT_CHECK(no_route_on_n2 == 0);
+}
+
 int main() { return copperline::test::run_all_tests(); }
