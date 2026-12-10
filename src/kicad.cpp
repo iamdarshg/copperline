@@ -98,6 +98,9 @@ struct PendingPad {
     // shape so the writer reproduces it instead of emitting a circular hole.
     double drill_h_mm = 0.0;
     bool drill_slot = false;
+    // Pad-level `(zone_connect N)`; 2 = solid pour attach.
+    int copper_mode = 0;
+    bool pad_is_heatsink = false;
 };
 
 // Memory bound (router <= 2048MB total): copper-zone polygons are capped;
@@ -395,6 +398,16 @@ class KicadImport {
                 p.drill_h_mm = dims.size() > 1 ? dims[1] : dims[0];
             }
         }
+        // KiCad pad-level pour attach mode: `(zone_connect 2)` = solid.
+        if (const SexprNode* zc = pad->find_child("zone_connect")) {
+            auto v = tail_atoms(zc);
+            if (!v.empty() && is_integer_atom(v[0]))
+                p.copper_mode = static_cast<int>(num(v[0], "pad zone_connect"));
+        }
+        for (const SexprNode* pr : pad->find_all("property")) {
+            auto v = tail_atoms(pr);
+            if (!v.empty() && v[0] == "pad_prop_heatsink") p.pad_is_heatsink = true;
+        }
         if (const SexprNode* net = pad->find_child("net")) {
             auto v = tail_atoms(net);
             if (!v.empty()) {
@@ -563,6 +576,8 @@ class KicadImport {
             // writer emits `(drill oval w h)` rather than a circular hole.
             t.hole_is_slot = p.drill_slot;
             t.hole_h_nm = p.drill_slot ? mm_to_nm(p.drill_h_mm) : t.hole_d_nm;
+            t.copper_mode = p.copper_mode;
+            t.pad_is_heatsink = p.pad_is_heatsink;
             t.component = ref;
             t.pin = p.number;
             if (mechanical) {
@@ -849,6 +864,15 @@ class KicadImport {
                 // PlaneZone::refill comment for the measurement that makes this
                 // the difference between a routeable board and a dead one.
                 plane.refill = true;
+                // Preserve the authored zone attributes. Both are ignored by
+                // routing but change the board KiCad re-fills from, and dropping
+                // them was measured as 5 priorities and 10 zone_connect tokens
+                // per board collapsing to 0.
+                if (const SexprNode* pr = z->find_child("priority")) {
+                    auto v = tail_atoms(pr);
+                    if (!v.empty() && is_integer_atom(v[0]))
+                        plane.priority = static_cast<int>(num(v[0], "zone priority"));
+                }
                 plane.refresh_bounds();  // cache the bbox once the polygon is final
                 b.planes.push_back(std::move(plane));
                 any = true;

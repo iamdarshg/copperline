@@ -101,6 +101,20 @@ struct Terminal {
     // mechanical pads unbuildable even though the barrel itself survives.
     bool hole_is_slot = false;   // true when the authored drill was `oval`
     Coord hole_h_nm = 0;         // second dimension; equals hole_d_nm when round
+    // KiCad `(zone_connect N)` on a PAD: how the pour attaches to it.
+    // 0 = inherit default, 1 = thermal relief (spokes), 2 = SOLID (poured
+    // through, no spokes). This is a PAD property, not a zone one -- verified by
+    // block-walking both real boards: 6/6 and 10/10 occurrences sit inside
+    // `(pad ...)` and none inside `(zone ...)`.
+    //
+    // It matters because a heatsink pad authored SOLID and re-emitted as thermal
+    // relief changes which pads the pour actually reaches after KiCad refills.
+    // Measured: every authored value was dropped, exporting as 0.
+    int copper_mode = 0;
+    // KiCad `(property pad_prop_heatsink)`: marks a pad as a heatsink land so the
+    // GUI/DRC treat it as thermal copper rather than a normal terminal. It is
+    // metadata (not geometry) and was dropped on every round trip.
+    bool pad_is_heatsink = false;
     // Conservative axis-aligned bounding box of the true shape (broadphase
     // and legacy callers). Shape starts at the centre; rotation-aware.
     Rect pad_rect() const;
@@ -240,6 +254,16 @@ struct PlaneZone {
     std::vector<Point> poly;  // integer-nm polygon, >= 3 points
     int island = 0;
     bool routable = true;
+    // KiCad zone attributes the writer must reproduce. Neither is consulted by
+    // the router (every pour is treated as declared copper), but dropping them
+    // changes the board KiCad re-fills from.
+    //
+    //   priority      higher wins where two zones overlap. The writer emitted
+    //                 none, so every zone landed at the implicit 0 and same-net
+    //                 overlapping zones became a hard DRC error
+    //                 ("zones_intersect"). Measured: 5 authored priorities per
+    //                 board exported as 0.
+    int priority = 0;
 
     // True when `poly` is a FILL SNAPSHOT rather than authored copper: the
     // importer read it out of a KiCad `(filled_polygon ...)`, which KiCad

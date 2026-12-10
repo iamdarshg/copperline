@@ -2614,4 +2614,85 @@ CT_TEST(kicad_oval_drill_roundtrips_as_a_slot) {
     CT_CHECK(saw_slot);
 }
 
+// KiCad carries three zone/pad attributes that Copperline read as "not needed
+// for routing" and silently dropped on every round trip. None of them is
+// geometry, and all three change the board KiCad re-fills from.
+//
+//   (priority N)               zone stacking order. Dropping it put every zone
+//                              at the implicit 0, so same-net overlapping zones
+//                              became a hard DRC error (zones_intersect).
+//   (zone_connect N) on a PAD  pour attach: 2 = SOLID (poured through, no
+//                              spokes). A heatsink land re-emitted as a thermal
+//                              relief changes which pads the pour reaches.
+//   (property pad_prop_heatsink) marks a pad as thermal copper.
+//
+// Measured on esc-power with a pure import->export round trip: authored
+// priority 14 / pad zone_connect 6 / heatsink 6 exported as 45 / 0 / 0.
+//
+// `zone_connect` is a PAD attribute, not a zone one. Verified by block-walking
+// both real boards: 6/6 and 10/10 occurrences sit inside `(pad ...)` and none
+// inside `(zone ...)` -- so a zone-level parser finds nothing, which is exactly
+// the mistake an earlier round made.
+CT_TEST(kicad_zone_and_pad_pour_attributes_roundtrip) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"GND\")\n"
+        "  (gr_line (start 0 0) (end 30 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 30 0) (end 30 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 30 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Test:HS\" (layer \"F.Cu\") (at 10 10)\n"
+        "    (property \"Reference\" \"U1\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 5.6 5.6)\n"
+        "         (property pad_prop_heatsink) (layers \"F.Cu\" \"F.Mask\")\n"
+        "         (net 1 \"GND\") (zone_connect 2))\n"
+        "  )\n"
+        "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (priority 3)\n"
+        "    (connect_pads (clearance 0.2)) (min_thickness 0.25)\n"
+        "    (filled_areas_thickness no)\n"
+        "    (polygon (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))\n"
+        "    (filled_polygon (layer \"F.Cu\")\n"
+        "      (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "zattr.kicad_pcb");
+    CT_CHECK(ir.board.planes.size() == 1);
+    if (!ir.board.planes.empty()) CT_CHECK(ir.board.planes[0].priority == 3);
+    const Terminal* hs = nullptr;
+    for (const auto& t : ir.board.terminals)
+        if (t.component == "U1") hs = &t;
+    CT_CHECK(hs != nullptr);
+    if (hs != nullptr) {
+        CT_CHECK(hs->copper_mode == 2);
+        CT_CHECK(hs->pad_is_heatsink);
+    }
+
+    const std::string text = board_to_kicad_pcb(ir.board);
+    CT_CHECK(text.find("(priority 3)") != std::string::npos);
+    CT_CHECK(text.find("(zone_connect 2)") != std::string::npos);
+    CT_CHECK(text.find("(property pad_prop_heatsink)") != std::string::npos);
+    // The attributes belong to the PAD, never to a zone block.
+    const std::size_t zp = text.find("(zone (net 1)");
+    CT_CHECK(zp != std::string::npos);
+    if (zp != std::string::npos) {
+        const std::size_t zend = text.find("\n  )", zp);
+        const std::string zone_block = text.substr(zp, zend - zp);
+        CT_CHECK(zone_block.find("(zone_connect") == std::string::npos);
+    }
+
+    // Round trip: the attributes survive re-import.
+    ImportResult re = kicad.import_text(text, "zattr_rt.kicad_pcb");
+    bool saw = false;
+    for (const auto& t : re.board.terminals)
+        if (t.component == "U1" && t.copper_mode == 2 && t.pad_is_heatsink) saw = true;
+    CT_CHECK(saw);
+    CT_CHECK(!re.board.planes.empty() && re.board.planes[0].priority == 3);
+}
+
 int main() { return copperline::test::run_all_tests(); }

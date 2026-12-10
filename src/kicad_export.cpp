@@ -184,6 +184,8 @@ std::string board_to_kicad_pcb(const Board& board) {
             // flattened to a circle on the way out.
             Coord hole_h = 0;
             bool hole_is_slot = false;
+            int copper_mode = 0;  // pad-level (zone_connect N)
+            bool pad_is_heatsink = false;
             std::vector<LayerId> layers;
         };
         std::vector<Merged> merged;
@@ -211,7 +213,8 @@ std::string board_to_kicad_pcb(const Board& board) {
                     m.h == t->pad_h_nm && m.shape == t->shape &&
                     m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm &&
                     m.hole == t->hole_d_nm && m.hole_is_slot == t->hole_is_slot &&
-                    m.hole_h == t->hole_h_nm) {
+                    m.hole_h == t->hole_h_nm && m.copper_mode == t->copper_mode &&
+                    m.pad_is_heatsink == t->pad_is_heatsink) {
                     if (std::find(m.layers.begin(), m.layers.end(), t->layer) ==
                         m.layers.end())
                         m.layers.push_back(t->layer);
@@ -233,6 +236,8 @@ std::string board_to_kicad_pcb(const Board& board) {
                 // Issue #66: the barrel width alone cannot express a slot.
                 m.hole_h = t->hole_h_nm;
                 m.hole_is_slot = t->hole_is_slot;
+                m.copper_mode = t->copper_mode;
+                m.pad_is_heatsink = t->pad_is_heatsink;
                 m.layers.push_back(t->layer);
                 merged.push_back(m);
             }
@@ -291,6 +296,14 @@ std::string board_to_kicad_pcb(const Board& board) {
                 else
                     drill_atom = " (drill " + std::string(mm_str(m.hole)) + ")";
             }
+            // Pad-level pour attach mode must be reproduced or KiCad refills
+            // the pad with a thermal relief: `(zone_connect 2)` (solid) turned
+            // into spokes changes which pads the pour reaches.
+            std::string hs_atom;
+            if (m.pad_is_heatsink) hs_atom = " (property pad_prop_heatsink)";
+            std::string zc_atom;
+            if (m.copper_mode > 0)
+                zc_atom = " (zone_connect " + std::to_string(m.copper_mode) + ")";
             std::string pad_name = m.pin;
             if (pad_name.empty()) pad_name = "P" + std::to_string(++anon_seen[""]);
             double px = nm_to_mm(m.pos.x - org.x), py = nm_to_mm(m.pos.y - org.y);
@@ -371,7 +384,7 @@ std::string board_to_kicad_pcb(const Board& board) {
                                   : (all_layers ? "thru_hole " : "smd "))
                    << shape_kw << " (at " << xb
                    << " " << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h)
-                   << ")" << rr_atom << drill_atom << " (layers";
+                   << ")" << rr_atom << drill_atom << hs_atom << zc_atom << " (layers";
                 if (all_layers) {
                     os << " \"*.Cu\"";
                 } else {
@@ -387,7 +400,7 @@ std::string board_to_kicad_pcb(const Board& board) {
                 std::string ln = layer_of(m.layers.front());
                 os << "    (pad \"" << esc(pad_name) << "\" smd " << shape_kw << " (at " << xb << " "
                    << yb << rot_atom << ") (size " << mm_str(m.w) << " " << mm_str(m.h) << ")"
-                   << rr_atom << drill_atom << " (layers \"" << esc(ln) << "\"";
+                   << rr_atom << drill_atom << hs_atom << zc_atom << " (layers \"" << esc(ln) << "\"";
                 if (ln == "F.Cu") os << " \"F.Paste\" \"F.Mask\"";
                 if (ln == "B.Cu") os << " \"B.Paste\" \"B.Mask\"";
                 os << ")" << net_atom << " (uuid \"" << item_uuid(tstamp++) << "\"))\n";
@@ -595,6 +608,13 @@ std::string board_to_kicad_pcb(const Board& board) {
         // export used `(layers ...)` 7/7.
         os << "  (zone (net " << nnum << ") (net_name \"" << esc(nname) << "\") (layer \""
            << esc(layer_of(z0->layer)) << "\") (uuid \"" << item_uuid(tstamp++) << "\") (hatch edge 0.5)\n";
+        // Reproduce the authored priority and connection mode. Omitting them
+        // dropped every zone to the implicit priority 0 (5 -> 0 per board) and
+        // turned SOLID (`zone_connect 2`) pads into thermal reliefs (10 -> 0),
+        // which changes both where the pour reaches and whether overlapping
+        // same-net zones are a DRC error.
+        if (z0->priority > 0)
+            os << "    (priority " << z0->priority << ")\n";
         os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n";
         os << "    (polygon (pts";
