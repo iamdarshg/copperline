@@ -2479,7 +2479,16 @@ CT_TEST(kicad_blind_via_permission_and_span_keyword) {
 
     const std::string out = board_to_kicad_pcb(b);
     CT_CHECK(out.find("(via blind (at") != std::string::npos);
-    CT_CHECK(out.find("(via buried (at") != std::string::npos);
+    // `blind` and `micro` load; `buried` does not, at ANY span. Measured
+    // single-variable on microarch`s routed board: micro/blind load for both
+    // adjacent and non-adjacent inner spans, while the identical record as
+    // `buried` fails to load in both cases. A buried via needs a via stack
+    // declared in (setup ...) and this writer emits a bare `(setup)`.
+    //
+    // This assertion used to require `(via buried (at`, which encoded the
+    // defect -- obeying it is what made an 8-layer board unloadable.
+    CT_CHECK(out.find("(via buried (at") == std::string::npos);
+    CT_CHECK(out.find("(via micro (at") != std::string::npos);
     CT_CHECK(out.find("(via (at") != std::string::npos);
     std::remove(pcb.c_str());
     std::remove(proj.c_str());

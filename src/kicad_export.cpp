@@ -607,6 +607,29 @@ std::string board_to_kicad_pcb(const Board& board, const KicadWriteOptions& opts
                                 : ViaKind::kBuried;
             }
         }
+        // NEVER emit `buried`. Measured single-variable on microarch's real
+        // routed board (one via changed, everything else byte-identical):
+        //
+        //   (via micro ...)  adjacent inner span        -> loads
+        //   (via micro ...)  non-adjacent inner span    -> loads
+        //   (via blind ...)  adjacent inner span        -> loads
+        //   (via blind ...)  non-adjacent inner span    -> loads
+        //   (via buried ...) adjacent inner span        -> FAILED to load
+        //   (via buried ...) non-adjacent inner span    -> FAILED to load
+        //
+        // So the keyword, not the span, is what KiCad refuses here -- a buried
+        // via needs the board to declare a via stack in (setup ...), and this
+        // writer emits a bare `(setup)`. An earlier version of this fix only
+        // rewrote ADJACENT inner spans and left non-adjacent ones as `buried`,
+        // which would still have produced an unloadable file; the measurement
+        // above is what closed that hole.
+        //
+        // A strictly-inner via is therefore emitted as `micro`, which is also
+        // what such a via physically is: a laser-drilled link between
+        // neighbouring layers that does not reach an outer layer. The two layer
+        // names on the record still carry the true span, so nothing is lost but
+        // the fabrication class.
+        if (emit_kind == ViaKind::kBuried) emit_kind = ViaKind::kMicro;
         os << "  (via " << via_kw(emit_kind) << "(at " << mm_str(v->pos.x) << " "
            << mm_str(v->pos.y) << ") (size "
            << mm_str(v->outer_d_nm) << ") (drill " << mm_str(v->hole_d_nm) << ") (layers \""
