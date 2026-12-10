@@ -159,4 +159,52 @@ class Parser {
 
 std::unique_ptr<SexprNode> parse_sexpr(const std::string& text) { return Parser(text).run(); }
 
+namespace {
+
+bool atom_is_bare(const std::string& a) {
+    if (a.empty()) return false;
+    for (char c : a) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(' || c == ')' ||
+            c == '"')
+            return false;
+    }
+    return true;
+}
+
+void append_atom(std::string& out, const std::string& a) {
+    if (atom_is_bare(a)) {
+        out += a;
+        return;
+    }
+    out += '"';
+    for (char c : a) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\t': out += "\\t"; break;
+            case '\r': out += "\\r"; break;
+            default: out += c; break;
+        }
+    }
+    out += '"';
+}
+
+}  // namespace
+
+std::string to_sexpr_text(const SexprNode& node) {
+    std::string out;
+    if (node.is_atom) {
+        append_atom(out, node.atom);
+        return out;
+    }
+    out += '(';
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (i != 0) out += ' ';
+        out += to_sexpr_text(*node.children[i]);
+    }
+    out += ')';
+    return out;
+}
+
 }  // namespace copperline

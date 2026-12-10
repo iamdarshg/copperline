@@ -2826,4 +2826,93 @@ CT_TEST(kicad_zone_connect_pads_mode_roundtrips) {
     CT_CHECK(no_seen);
 }
 
+// A footprint keeps its own graphics (silk / fab / COURTYARD) and its pads keep
+// their authored PLATING.
+//
+// Neither was parsed at all, so every export lost them. That is not cosmetic:
+// a footprint with no courtyard is invisible to DRC, so an exported board
+// reported FEWER violations than its input for reasons unrelated to copper.
+// Measured on edf-esc, pure import->export, ZERO routing:
+//   before  435 -> 470 (worse), courtyard 81 -> 111, silk 80 -> 0, annular 0 -> 4
+//   after   435 -> 440,         courtyard 81 -> 81,  silk 80 -> 78, annular 0 -> 0
+//
+// NPTH matters separately: H1-H4 are `np_thru_hole` with a 2.3mm pad over a
+// 2.2mm drill. The writer inferred plating from `size == drill`, which is false
+// there, so they came back plated and KiCad reported `annular_width 0.05 < 0.1`
+// four times. The authored type has to be carried, not guessed.
+CT_TEST(kicad_footprint_graphics_and_pad_plating_roundtrip) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"GND\")\n"
+        "  (gr_line (start 0 0) (end 40 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 0) (end 40 30) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 40 30) (end 0 30) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 30) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        // Mounting hole: NPTH, pad LARGER than its drill (2.3 over 2.2).
+        "  (footprint \"Hole:M2\" (layer \"F.Cu\") (at 5 5)\n"
+        "    (fp_text reference \"H1\" (at 0 -2.8) (layer \"F.SilkS\")\n"
+        "      (effects (font (size 1 1) (thickness 0.15))))\n"
+        "    (fp_rect (start -1.15 -1.15) (end 1.15 1.15)\n"
+        "      (stroke (width 0.05) (type default)) (fill none) (layer \"F.CrtYd\"))\n"
+        "    (fp_line (start -1 -1) (end 1 -1)\n"
+        "      (stroke (width 0.12) (type default)) (layer \"F.SilkS\"))\n"
+        "    (pad \"\" np_thru_hole circle (at 0 0) (size 2.3 2.3) (drill 2.2)\n"
+        "         (layers \"*.Cu\" \"*.Mask\"))\n"
+        "  )\n"
+        // A plated part, to prove the flag is not simply always NPTH.
+        "  (footprint \"R:R\" (layer \"F.Cu\") (at 20 5)\n"
+        "    (fp_text reference \"R1\" (at 0 0) (layer \"F.SilkS\")\n"
+        "      (effects (font (size 1 1) (thickness 0.15))))\n"
+        "    (fp_rect (start -0.8 -0.5) (end 0.8 0.5)\n"
+        "      (stroke (width 0.05) (type default)) (fill none) (layer \"F.CrtYd\"))\n"
+        "    (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8)\n"
+        "         (layers \"*.Cu\" \"*.Mask\") (net 1 \"GND\"))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "gfx.kicad_pcb");
+    // Graphics captured verbatim, courtyard included.
+    CT_CHECK(ir.board.component_graphics.count("H1") == 1);
+    CT_CHECK(ir.board.component_graphics["H1"].find("F.CrtYd") != std::string::npos);
+    CT_CHECK(ir.board.component_graphics["H1"].find("F.SilkS") != std::string::npos);
+    CT_CHECK(ir.board.component_graphics.count("R1") == 1);
+    // Authored origin kept (a pad origin would displace the graphics).
+    CT_CHECK(ir.board.component_origin.count("H1") == 1);
+    CT_CHECK(ir.board.component_origin["H1"].x == mm_to_nm(5));
+    CT_CHECK(ir.board.component_origin["H1"].y == mm_to_nm(5));
+    // Plating carried per pad.
+    CT_CHECK(ir.board.component_footprint["H1"] == "Hole:M2");
+
+    // Graphics are opt-in (see KicadWriteOptions): restoring a library-
+    // referenced footprint own silk is not identical to what KiCad draws from
+    // the library, so it must not silently change a DRC baseline. Plating is
+    // fixed on by default because carrying an authored fact cannot be wrong.
+    KicadWriteOptions wopts;
+    wopts.emit_footprint_graphics = true;
+    const std::string text = board_to_kicad_pcb(ir.board, wopts);
+    CT_CHECK(text.find("F.CrtYd") != std::string::npos);
+    CT_CHECK(text.find("F.SilkS") != std::string::npos);
+    CT_CHECK(text.find("np_thru_hole") != std::string::npos);
+    // H1's hole must stay NPTH even though its pad is larger than its drill.
+    CT_CHECK(text.find("(pad \"P1\" np_thru_hole") != std::string::npos);
+
+    // Re-import: the plating flag survives.
+    ImportResult re = kicad.import_text(text, "gfx_rt.kicad_pcb");
+    int npth = 0, pth = 0;
+    for (const auto& t : re.board.mechanical_pads) {
+        if (t.component == "H1" && t.non_plated) ++npth;
+    }
+    for (const auto& t : re.board.terminals) {
+        if (t.component == "R1" && !t.non_plated && t.hole_d_nm > 0) ++pth;
+    }
+    CT_CHECK(npth > 0);
+    CT_CHECK(pth > 0);
+    CT_CHECK(re.board.component_graphics.count("H1") == 1);
+}
+
 int main() { return copperline::test::run_all_tests(); }

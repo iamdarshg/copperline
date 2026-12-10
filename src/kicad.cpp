@@ -80,6 +80,7 @@ struct KicadNetClass {
 struct PendingPad {
     std::string number;
     std::string type;   // smd | thru_hole | ...
+      bool non_plated = false;  // authored np_thru_hole
     std::string shape;  // rect | circle | oval | trapezoid | roundrect | custom
     double dx = 0, dy = 0, rot = 0;
     double sx = 0, sy = 0;  // size
@@ -352,6 +353,24 @@ class KicadImport {
         // KiCad accepts that, so it must be recorded verbatim rather than
         // treated as "unknown" and replaced with a library that does not exist.
         if (!ref.empty()) b.component_footprint[ref] = fp_name;
+        // Authored origin, so carried-through graphics land where they belong.
+        if (!ref.empty())
+            b.component_origin[ref] = {mm_to_nm(fx), mm_to_nm(fy)};
+        // Keep the footprint's own graphics (silk / fab / COURTYARD) so the
+        // writer can put them back. They were never parsed, so exports lost
+        // them entirely -- and a footprint with no courtyard is invisible to
+        // DRC, which made an exported board look cleaner than its input.
+        if (!ref.empty()) {
+            std::string gfx;
+            for (const char* head : {"fp_line", "fp_rect", "fp_poly", "fp_circle",
+                                      "fp_arc", "fp_text"}) {
+                for (const SexprNode* g : fp->find_all(head)) {
+                    if (!gfx.empty()) gfx += '\n';
+                    gfx += "    " + to_sexpr_text(*g);
+                }
+            }
+            if (!gfx.empty()) b.component_graphics[ref] = std::move(gfx);
+        }
         for (const SexprNode* pad : fp->find_all("pad")) {
             parse_pad(pad, ref, fx, fy, frot, bottom);
         }
@@ -368,6 +387,7 @@ class KicadImport {
         PendingPad p;
         p.number = a[0];
         p.type = a[1];
+        p.non_plated = (a[1] == "np_thru_hole");
         p.shape = a[2];
         if (const SexprNode* at = pad->find_child("at")) {
             auto v = tail_atoms(at);
@@ -587,6 +607,7 @@ class KicadImport {
             t.hole_h_nm = p.drill_slot ? mm_to_nm(p.drill_h_mm) : t.hole_d_nm;
             t.copper_mode = p.copper_mode;
             t.pad_is_heatsink = p.pad_is_heatsink;
+            t.non_plated = p.non_plated;
             t.component = ref;
             t.pin = p.number;
             if (mechanical) {

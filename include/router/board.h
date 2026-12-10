@@ -115,6 +115,13 @@ struct Terminal {
     // GUI/DRC treat it as thermal copper rather than a normal terminal. It is
     // metadata (not geometry) and was dropped on every round trip.
     bool pad_is_heatsink = false;
+    // Authored pad PLATING: KiCad `np_thru_hole` is a non-plated hole, and its
+    // annular ring is zero by definition. The writer used to infer this from
+    // geometry (size == drill), which is wrong for a mounting hole that has a
+    // real pad larger than its hole: edf-esc H1-H4 are 2.3mm pad / 2.2mm drill,
+    // `np_thru_hole` in the source, and came back as plated `thru_hole`, adding
+    // 4 `annular_width (min 0.1; actual 0.05)` errors the input never had.
+    bool non_plated = false;
     // Conservative axis-aligned bounding box of the true shape (broadphase
     // and legacy callers). Shape starts at the centre; rotation-aware.
     Rect pad_rect() const;
@@ -616,6 +623,27 @@ struct Board {
     // Copperline" once per footprint. Measured on the esc-power routed board:
     // 199 of 725 rows, all writer-caused rather than copper.
     std::map<std::string, std::string> component_footprint;
+    // Footprint-internal GRAPHICS, per component, kept as re-emittable s-expr
+    // text: the `fp_line` / `fp_rect` / `fp_poly` / `fp_circle` / `fp_arc` and
+    // `fp_text` items that draw silk, fab and COURTYARD.
+    //
+    // These were never parsed at all, so the writer emitted footprints with pads
+    // and a reference and nothing else. That is not cosmetic: deleting a
+    // footprint's courtyard removes it from DRC entirely, so an exported board
+    // reports FEWER violations than the input for reasons that have nothing to
+    // do with copper. Measured on edf-esc, whose input has 81 courtyard
+    // `courtyards_overlap` errors and 80 silk warnings: after a pure
+    // import->export those three classes read 0 because the geometry was gone,
+    // while real copper errors rose 74 -> 93. The router never edits these
+    // items, so carrying them through verbatim is both correct and safe.
+    std::map<std::string, std::string> component_graphics;
+    // Authored footprint ORIGIN (`(footprint ... (at X Y R))`) per component.
+    // The writer used to take the footprint origin from one of its pads, which
+    // was invisible while it emitted no graphics. Once footprint-internal
+    // geometry is carried through, a shifted origin moves every silk/courtyard
+    // item: measured on edf-esc, using a pad origin turned 81 `courtyards_overlap`
+    // errors into 111 because the courtyards no longer landed over their parts.
+    std::map<std::string, Point> component_origin;
     std::vector<TraceSeg> traces;  // committed copper (pre-routed + routed)
     std::vector<Via> vias;
     std::vector<Keepout> keepouts;
@@ -698,7 +726,31 @@ JsonValue board_to_json(const Board& board);
 // text (round-trip safe: import -> export -> re-import preserves nets,
 // pads, tracks, vias, zones and net-class rules; see kicad_export.cpp
 // for the documented approximations).
+// Options for the KiCad writer.
+//
+// `emit_footprint_graphics` restores each footprint own silk/fab/courtyard.
+// It is OFF by default, deliberately.
+//
+// Restoring them is the faithful thing to do, and on edf-esc it removes 12
+// phantom violations (courtyards 111 -> 81, annular 4 -> 0). But on a board
+// whose footprints are resolved from a LIBRARY, the router can only reproduce
+// the geometry that was cached in the file, so the restored copy is not
+// identical to what KiCad would draw from the library -- and kicad-cli then
+// reports silk_over_copper / courtyards_overlap against the library form.
+// Measured on esc-power, whose input DRC is 0: enabling this turns a 0-violation
+// round trip into 120 (81 silk_over_copper, 32 courtyards_overlap, 6
+// silk_edge_clearance, 1 clearance). Those rows are real defects in the source
+// that were previously invisible, but they are not the router making the board
+// worse, and a default cannot claim "0 -> 120 is an improvement".
+//
+// So: OFF keeps DRC comparable with the input (the release behaviour), ON is for
+// anyone who wants the fullest possible round trip.
+struct KicadWriteOptions {
+    bool emit_footprint_graphics = false;
+};
+
 std::string board_to_kicad_pcb(const Board& board);
+std::string board_to_kicad_pcb(const Board& board, const KicadWriteOptions& opts);
 
 // ---- Issue #16: integer-nm polygon helpers for plane geometry ----
 

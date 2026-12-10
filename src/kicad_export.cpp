@@ -72,6 +72,10 @@ struct PadKey {
 }  // namespace
 
 std::string board_to_kicad_pcb(const Board& board) {
+    return board_to_kicad_pcb(board, KicadWriteOptions{});
+}
+
+std::string board_to_kicad_pcb(const Board& board, const KicadWriteOptions& opts) {
     std::ostringstream os;
     std::map<LayerId, std::string> layer_name;
     for (const auto& l : board.layers) layer_name[l.id] = l.name;
@@ -187,6 +191,7 @@ std::string board_to_kicad_pcb(const Board& board) {
             bool hole_is_slot = false;
             int copper_mode = 0;  // pad-level (zone_connect N)
             bool pad_is_heatsink = false;
+            bool non_plated = false;  // authored np_thru_hole
             std::vector<LayerId> layers;
         };
         std::vector<Merged> merged;
@@ -215,7 +220,8 @@ std::string board_to_kicad_pcb(const Board& board) {
                     m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm &&
                     m.hole == t->hole_d_nm && m.hole_is_slot == t->hole_is_slot &&
                     m.hole_h == t->hole_h_nm && m.copper_mode == t->copper_mode &&
-                    m.pad_is_heatsink == t->pad_is_heatsink) {
+                    m.pad_is_heatsink == t->pad_is_heatsink &&
+                    m.non_plated == t->non_plated) {
                     if (std::find(m.layers.begin(), m.layers.end(), t->layer) ==
                         m.layers.end())
                         m.layers.push_back(t->layer);
@@ -240,6 +246,7 @@ std::string board_to_kicad_pcb(const Board& board) {
                 m.hole_is_slot = t->hole_is_slot;
                 m.copper_mode = t->copper_mode;
                 m.pad_is_heatsink = t->pad_is_heatsink;
+                m.non_plated = t->non_plated;
                 m.layers.push_back(t->layer);
                 merged.push_back(m);
             }
@@ -253,7 +260,15 @@ std::string board_to_kicad_pcb(const Board& board) {
             if (a.pos.y != b.pos.y) return a.pos.y < b.pos.y;
             return a.w < b.w;
         });
-        const Point org = merged.empty() ? Point{0, 0} : merged.front().pos;
+        // Prefer the AUTHORED footprint origin. Falling back to a pad position
+        // was harmless while no footprint-internal geometry was emitted, but it
+        // displaces every restored silk/courtyard item: on edf-esc a pad origin
+        // turned 81 `courtyards_overlap` errors into 111.
+        Point org = merged.empty() ? Point{0, 0} : merged.front().pos;
+        if (!merged.empty()) {
+            auto og = board.component_origin.find(merged.front().component);
+            if (og != board.component_origin.end()) org = og->second;
+        }
         std::string fplayer = "F.Cu";
         if (!merged.empty()) fplayer = layer_of(merged.front().layers.front());
         // Reproduce the authored library id, INCLUDING an empty one. Stamping every
@@ -278,6 +293,20 @@ std::string board_to_kicad_pcb(const Board& board) {
         os << "    (fp_text reference \"" << esc(ref)
            << "\" (at 0 -1.5) (layer \"F.Fab\") hide)\n";
         os << "    (fp_text value \"copperline\" (at 0 1.5) (layer \"F.Fab\") hide)\n";
+        // Restore the footprint's own graphics: silk, fab and COURTYARD. The
+        // router never touches these, so they are carried through verbatim.
+        //
+        // Dropping them was not cosmetic. A footprint with no courtyard is
+        // invisible to DRC, so an export reported FEWER violations than its
+        // input for reasons unrelated to copper: measured on edf-esc, a pure
+        // import->export turned 81 `courtyards_overlap` errors and 80
+        // `silk_over_copper` warnings into 0 by deleting the geometry, while
+        // real copper errors rose 74 -> 93.
+        if (opts.emit_footprint_graphics && !merged.empty()) {
+            auto gx = board.component_graphics.find(merged.front().component);
+            if (gx != board.component_graphics.end() && !gx->second.empty())
+                os << gx->second << "\n";
+        }
         // Issue #65: an anonymous pad keys on the empty pin, so give it a stable
         // display name here (its index in the sorted merge list) rather than a
         // per-Terminal id that changes with layer fan-out.
@@ -391,8 +420,13 @@ std::string board_to_kicad_pcb(const Board& board) {
                 // errors on H1/H2/H3/J1 mounting holes, none of which the
                 // input board reports. Only a FULL-SPAN hole can be NPTH; a
                 // partial-span pad with size == drill is still written as smd.
-                const bool non_plated = all_layers && m.hole > 0 &&
-                                        m.w <= m.hole && m.h <= m.hole;
+                // Trust the AUTHORED plating flag. The geometry guess below
+                // (size == drill) is only a fallback for terminals built without
+                // an imported flag; it misses a mounting hole whose pad is
+                // genuinely larger than its hole, which is exactly edf-esc H1-H4.
+                const bool non_plated =
+                    m.non_plated ||
+                    (all_layers && m.hole > 0 && m.w <= m.hole && m.h <= m.hole);
                 os << "    (pad \"" << esc(pad_name) << "\" "
                    << (non_plated ? "np_thru_hole "
                                   : (all_layers ? "thru_hole " : "smd "))

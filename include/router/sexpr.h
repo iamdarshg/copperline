@@ -37,4 +37,11 @@ struct SexprNode {
 // Throws std::runtime_error on malformed input.
 std::unique_ptr<SexprNode> parse_sexpr(const std::string& text);
 
+// Re-emit a parsed node as s-expression text, for the parts of a file Copperline
+// carries through untouched (footprint graphics, pad custom primitives). Atoms
+// that would otherwise re-parse differently -- empty, or containing whitespace,
+// parens or quotes -- are quoted and escaped. The parser unescapes on the way
+// in, so this is the inverse of that step, not a byte-for-byte round trip.
+std::string to_sexpr_text(const SexprNode& node);
+
 }  // namespace copperline
