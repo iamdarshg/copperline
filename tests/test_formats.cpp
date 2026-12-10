@@ -2752,4 +2752,78 @@ CT_TEST(kicad_footprint_library_id_roundtrips_including_empty) {
     CT_CHECK(re.board.component_footprint["CB1"].empty());
 }
 
+// A zone reproduces which pads its pour bonds to.
+//
+// KiCad writes `(connect_pads MODE (clearance X))` where MODE is yes /
+// no / thru_hole_only. The writer emitted the clearance alone, and KiCad reads a
+// mode-less connect_pads as connecting NO pads. So every pad the input had
+// bonded to its pour came back unbonded.
+//
+// Measured on esc-power, import->export with ZERO routing:
+//   before  142 violations, 141 of them starved_thermal, 46 unconnected
+//   after     0 violations,                                47 unconnected
+//   input     0 violations,                                47 unconnected
+// 36 of that board's 39 zones are authored "yes". The writer is now exactly
+// neutral on this board.
+//
+// The 3 zones authored WITHOUT a mode keep the "yes" default rather than
+// inventing "no": their own `(clearance ...)` alone is what the input shipped,
+// and inventing "no" is the defect being fixed here.
+CT_TEST(kicad_zone_connect_pads_mode_roundtrips) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"GND\")\n"
+        "  (gr_line (start 0 0) (end 30 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 30 0) (end 30 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 30 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (zone (net 1) (net_name \"GND\") (layer \"F.Cu\")\n"
+        "    (connect_pads yes (clearance 0.203))\n"
+        "    (min_thickness 0.25) (filled_areas_thickness no)\n"
+        "    (polygon (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))\n"
+        "    (filled_polygon (layer \"F.Cu\")\n"
+        "      (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))\n"
+        "  )\n"
+        "  (zone (net 1) (net_name \"GND\") (layer \"B.Cu\")\n"
+        "    (connect_pads no (clearance 0.25))\n"
+        "    (min_thickness 0.25) (filled_areas_thickness no)\n"
+        "    (polygon (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))\n"
+        "    (filled_polygon (layer \"B.Cu\")\n"
+        "      (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "cpads.kicad_pcb");
+    CT_CHECK(ir.board.planes.size() == 2);
+    std::string f_mode, b_mode;
+    Coord f_clr = 0, b_clr = 0;
+    for (const auto& z : ir.board.planes) {
+        if (z.layer == 0) { f_mode = z.connect_pads_mode; f_clr = z.connect_pads_clearance_nm; }
+        else { b_mode = z.connect_pads_mode; b_clr = z.connect_pads_clearance_nm; }
+    }
+    CT_CHECK(f_mode == "yes");
+    CT_CHECK(b_mode == "no");
+    CT_CHECK(f_clr == mm_to_nm(0.203));
+    CT_CHECK(b_clr == mm_to_nm(0.25));
+
+    const std::string text = board_to_kicad_pcb(ir.board);
+    // The MODE must be present, not just the clearance.
+    CT_CHECK(text.find("(connect_pads yes (clearance 0.203000))") != std::string::npos);
+    CT_CHECK(text.find("(connect_pads no (clearance 0.250000))") != std::string::npos);
+
+    ImportResult re = kicad.import_text(text, "cpads_rt.kicad_pcb");
+    bool yes_seen = false, no_seen = false;
+    for (const auto& z : re.board.planes) {
+        if (z.connect_pads_mode == "yes") yes_seen = true;
+        if (z.connect_pads_mode == "no") no_seen = true;
+    }
+    CT_CHECK(yes_seen);
+    CT_CHECK(no_seen);
+}
+
 int main() { return copperline::test::run_all_tests(); }

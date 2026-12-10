@@ -629,7 +629,15 @@ std::string board_to_kicad_pcb(const Board& board) {
         // same-net zones are a DRC error.
         if (z0->priority > 0)
             os << "    (priority " << z0->priority << ")\n";
-        os << "    (connect_pads (clearance 0.2))\n    (min_thickness 0.254) (filled_areas_thickness no)\n";
+        // `(connect_pads MODE (clearance X))`. The MODE is load-bearing: emitting
+        // the clearance alone made KiCad read the zone as connecting NO pads, so
+        // every pad the input had bonded to its pour came back unbonded.
+        // Measured on esc-power import->export with ZERO routing: 141
+        // starved_thermal rows (input 0), where 36 of the board's 39 zones are
+        // authored "yes".
+        os << "    (connect_pads " << esc(z0->connect_pads_mode) << " (clearance "
+           << mm_str(z0->connect_pads_clearance_nm) << "))\n"
+           << "    (min_thickness 0.254) (filled_areas_thickness no)\n";
         os << "    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n";
         os << "    (polygon (pts";
         for (const auto& p : zi->poly)

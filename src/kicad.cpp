@@ -877,6 +877,25 @@ class KicadImport {
                 // routing but change the board KiCad re-fills from, and dropping
                 // them was measured as 5 priorities and 10 zone_connect tokens
                 // per board collapsing to 0.
+                // `(connect_pads yes|no|thru_hole_only (clearance X))`. The
+                // MODE is what decides whether the pour bonds to this net pads;
+                // a mode-less form reads as "no" and silently unwires them.
+                if (const SexprNode* cp = z->find_child("connect_pads")) {
+                    auto cpa = tail_atoms(cp);
+                    if (!cpa.empty() &&
+                        (cpa[0] == "yes" || cpa[0] == "no" || cpa[0] == "thru_hole_only"))
+                        plane.connect_pads_mode = cpa[0];
+                    if (const SexprNode* cl = cp->find_child("clearance")) {
+                        auto cla = tail_atoms(cl);
+                        // A clearance is a DECIMAL (0.203), so the integer-only
+                        // guard would skip it and silently leave the default.
+                        if (!cla.empty() && !cla[0].empty() &&
+                            (std::isdigit((unsigned char)cla[0][0]) || cla[0][0] == '.' ||
+                             cla[0][0] == '-'))
+                            plane.connect_pads_clearance_nm =
+                                mm_to_nm(num(cla[0], "zone connect_pads clearance"));
+                    }
+                }
                 if (const SexprNode* pr = z->find_child("priority")) {
                     auto v = tail_atoms(pr);
                     if (!v.empty() && is_integer_atom(v[0]))

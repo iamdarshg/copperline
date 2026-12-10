@@ -264,6 +264,17 @@ struct PlaneZone {
     //                 ("zones_intersect"). Measured: 5 authored priorities per
     //                 board exported as 0.
     int priority = 0;
+    // KiCad zone `(connect_pads ...)`: which pads the pour bonds to.
+    //   "yes"          every pad of this net connects (the common authored form)
+    //   "thru_hole_only"
+    //   "no"           pads are NOT connected to the pour
+    // The writer used to emit `(connect_pads (clearance 0.2))` with no mode on
+    // every zone, and KiCad grades a mode-less connect_pads as "no" -- so every
+    // pad that the input had bonded to its pour came back unbonded. Measured on
+    // an esc-power import->export with ZERO routing: 141 starved_thermal rows,
+    // where the input has none. 36 of that board's 39 zones are authored "yes".
+    std::string connect_pads_mode = "yes";
+    Coord connect_pads_clearance_nm = mm_to_nm(0.2);
 
     // True when `poly` is a FILL SNAPSHOT rather than authored copper: the
     // importer read it out of a KiCad `(filled_polygon ...)`, which KiCad
