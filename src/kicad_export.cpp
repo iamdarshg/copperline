@@ -173,6 +173,7 @@ std::string board_to_kicad_pcb(const Board& board) {
         // legal; the board it wrote out was not.
         struct Merged {
             std::string pin;
+            std::string component;  // owning reference, for the footprint library id
             NetId net = -1;
             Point pos{};
             Coord w = 0, h = 0;
@@ -225,6 +226,7 @@ std::string board_to_kicad_pcb(const Board& board) {
             if (!joined) {
                 Merged m;
                 m.pin = pin_key(t);
+                m.component = t->component;
                 m.net = t->net;
                 m.pos = t->pos;
                 m.w = t->pad_w_nm;
@@ -254,7 +256,19 @@ std::string board_to_kicad_pcb(const Board& board) {
         const Point org = merged.empty() ? Point{0, 0} : merged.front().pos;
         std::string fplayer = "F.Cu";
         if (!merged.empty()) fplayer = layer_of(merged.front().layers.front());
-        os << "  (footprint \"Copperline:PAD\" (layer \"" << esc(fplayer) << "\") (uuid \""
+        // Reproduce the authored library id, INCLUDING an empty one. Stamping every
+        // footprint with an invented library made kicad-cli emit one "library not
+        // configured" row per footprint (199 of 725 on the esc-power routed
+        // board) -- a writer artifact reported as a board defect. 148 of that
+        // board's 224 footprints are authored `(footprint "" ...)`, so "empty" is
+        // a value to preserve, not a gap to fill: emitting the empty string is
+        // what keeps those parts library-free exactly as the input had them.
+        std::string fp_lib = "Copperline:PAD";
+        if (!merged.empty()) {
+            auto cf = board.component_footprint.find(merged.front().component);
+            if (cf != board.component_footprint.end()) fp_lib = cf->second;
+        }
+        os << "  (footprint \"" << esc(fp_lib) << "\" (layer \"" << esc(fplayer) << "\") (uuid \""
            << item_uuid(tstamp++) << "\") (at " << mm_str(org.x) << " " << mm_str(org.y) << ")\n";
         // Issue #65: these synthetic footprints sit ON TOP of real copper, so
         // silk here guarantees silk_over_copper / silk_overlap / silk_edge_clearance

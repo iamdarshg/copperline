@@ -343,6 +343,15 @@ class KicadImport {
             auto a = tail_atoms(layer);
             if (!a.empty() && a[0] == "B.Cu") bottom = true;
         }
+        // Remember the authored footprint library id so the writer reproduces it
+        // instead of stamping every part with an invented library name (that
+        // produced 199 "library not configured" DRC rows on esc-power).
+        //
+        // An EMPTY id is a real, common authored state: 148 of esc-power's 224
+        // footprints are `(footprint "" ...)`, i.e. no library reference at all.
+        // KiCad accepts that, so it must be recorded verbatim rather than
+        // treated as "unknown" and replaced with a library that does not exist.
+        if (!ref.empty()) b.component_footprint[ref] = fp_name;
         for (const SexprNode* pad : fp->find_all("pad")) {
             parse_pad(pad, ref, fx, fy, frot, bottom);
         }

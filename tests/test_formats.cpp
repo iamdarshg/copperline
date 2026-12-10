@@ -2695,4 +2695,61 @@ CT_TEST(kicad_zone_and_pad_pour_attributes_roundtrip) {
     CT_CHECK(!re.board.planes.empty() && re.board.planes[0].priority == 3);
 }
 
+// A footprint keeps the library id it was authored with -- including an EMPTY one.
+//
+// The writer used to stamp every footprint with its own invented
+// "Copperline:PAD" library, which is installed nowhere, so kicad-cli reported
+// "The current configuration does not include the footprint library Copperline"
+// once per footprint. On the esc-power routed board that was 199 of 725 rows --
+// a writer artifact presented as a board defect.
+//
+// "Empty" is a real authored state, not a gap to fill: 148 of esc-power's 224
+// footprints are `(footprint "" ...)`, i.e. no library reference at all, which
+// KiCad accepts. Replacing it with any library name invents a dependency.
+//
+// Not fixing this also matters for round-trip fidelity generally: an emitted
+// board that renames every part cannot be opened against the project libraries
+// it came from.
+CT_TEST(kicad_footprint_library_id_roundtrips_including_empty) {
+    static const char* kPcb =
+        "(kicad_pcb (version 20241229) (generator pcbnew)\n"
+        "  (general)\n"
+        "  (paper \"A4\")\n"
+        "  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "  (setup)\n"
+        "  (net 0 \"\")\n"
+        "  (net 1 \"GND\")\n"
+        "  (gr_line (start 0 0) (end 30 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 30 0) (end 30 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 30 20) (end 0 20) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (gr_line (start 0 20) (end 0 0) (layer \"Edge.Cuts\") (width 0.05))\n"
+        "  (footprint \"Capacitor_SMD:C_0603_1608Metric\" (layer \"F.Cu\") (at 5 5)\n"
+        "    (property \"Reference\" \"C1\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 0.8 0.9) (layers \"F.Cu\" \"F.Mask\") (net 1 \"GND\"))\n"
+        "  )\n"
+        "  (footprint \"\" (layer \"F.Cu\") (at 15 5)\n"
+        "    (property \"Reference\" \"CB1\" (at 0 0 0))\n"
+        "    (pad \"1\" smd rect (at 0 0) (size 0.8 0.9) (layers \"F.Cu\" \"F.Mask\") (net 1 \"GND\"))\n"
+        "  )\n"
+        ")\n";
+    KicadPcbImporter kicad;
+    ImportResult ir = kicad.import_text(kPcb, "fplib.kicad_pcb");
+    // Both ids are recorded, the named one and the empty one.
+    CT_CHECK(ir.board.component_footprint.size() == 2);
+    CT_CHECK(ir.board.component_footprint["C1"] == "Capacitor_SMD:C_0603_1608Metric");
+    CT_CHECK(ir.board.component_footprint.count("CB1") == 1);
+    CT_CHECK(ir.board.component_footprint["CB1"].empty());
+
+    const std::string text = board_to_kicad_pcb(ir.board);
+    CT_CHECK(text.find("(footprint \"Capacitor_SMD:C_0603_1608Metric\"") != std::string::npos);
+    CT_CHECK(text.find("(footprint \"\"") != std::string::npos);
+    // The invented library must not appear at all.
+    CT_CHECK(text.find("Copperline:PAD") == std::string::npos);
+
+    ImportResult re = kicad.import_text(text, "fplib_rt.kicad_pcb");
+    CT_CHECK(re.board.component_footprint["C1"] == "Capacitor_SMD:C_0603_1608Metric");
+    CT_CHECK(re.board.component_footprint.count("CB1") == 1);
+    CT_CHECK(re.board.component_footprint["CB1"].empty());
+}
+
 int main() { return copperline::test::run_all_tests(); }

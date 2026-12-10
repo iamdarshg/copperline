@@ -595,6 +595,16 @@ struct Board {
     std::vector<Layer> layers;
     std::vector<NetInfo> nets;
     std::vector<Terminal> terminals;
+    // Authored footprint library id per component, exactly as it appears in
+    // `(footprint "Lib:Name" ...)`. The router never consults it; it is carried
+    // only so the writer can reproduce it.
+    //
+    // The writer used to stamp every footprint with its own invented
+    // "Copperline:PAD" library, which is installed nowhere, so kicad-cli reports
+    // "The current configuration does not include the footprint library
+    // Copperline" once per footprint. Measured on the esc-power routed board:
+    // 199 of 725 rows, all writer-caused rather than copper.
+    std::map<std::string, std::string> component_footprint;
     std::vector<TraceSeg> traces;  // committed copper (pre-routed + routed)
     std::vector<Via> vias;
     std::vector<Keepout> keepouts;
