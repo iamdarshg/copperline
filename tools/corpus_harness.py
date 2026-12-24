@@ -18,6 +18,10 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# One owner for the host-sizing policy: reuse the calibrated resolver rather
+# than duplicating the constants in a second file.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from long_run import resolve_threads_budget  # noqa: E402
 ROUTER = os.path.join(ROOT, "build", "router.exe")
 if not os.path.exists(ROUTER):
     ROUTER = os.path.join(ROOT, "build", "router")
@@ -71,10 +75,15 @@ def main():
     ap.add_argument("--boards", nargs="+", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--timeout", type=int, default=30)
-    ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--budget-mb", type=int, default=256)
+    # 0 = size to this machine. A fixed 4/256 pin meant the harness never used
+    # more than 2 workers (256 MB funds only floor((256-130)/88)=1 additional),
+    # so its verdicts described a throttled router, not the shipped one.
+    ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--budget-mb", type=int, default=0)
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()
+    args.threads, args.budget_mb = resolve_threads_budget(args.threads,
+                                                         args.budget_mb)
 
     os.makedirs(args.out, exist_ok=True)
     boards = collect(args.boards)
