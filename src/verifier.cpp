@@ -1353,6 +1353,69 @@ bool BoardVerifier::has_local_violation(const Board& board,
             if (!elem_gap_ok(a, b, need_for(a.net, b.net))) return true;
         }
     }
+    // ---- min_hole_to_hole over the touched net ----
+    //
+    // This gate is what the escape stage consults before COMMITTING a planned
+    // via (engine.cpp escape_gate.has_local_violation). It checked width,
+    // off-board, keepouts and foreign clearance but never drill spacing, so a
+    // via whose HOLE collides with another hole could be committed freely and
+    // only the final full `verify` objected -- by which time the copper was on
+    // the board and the whole route was reported as a hard-rule VIOLATION.
+    //
+    // Measured on devboard: two through-vias on the SAME net at
+    // (89.977, 22.373) and (89.977, 22.517) -- 0.144 mm apart with 0.127 mm
+    // drills, so the holes sit 0.0170 mm apart against a 0.1500 mm floor
+    // ("via and via holes 0.0170mm apart, below board floor 0.1500mm (short
+    // 0.1280mm)"). Both the verifier and kicad-cli flag it, so the copper is
+    // genuinely illegal; the defect is that the committing gate was blind to
+    // it. Drill spacing applies to SAME-NET holes too, which is exactly why
+    // the copper loops above (all of which skip `net`) cannot cover it.
+    //
+    // Mirrors the full verifier's arithmetic: gap between hole EDGES, floor
+    // reduced by max_error, and the microvia/microvia exemption.
+    if (board.defaults.min_hole_to_hole_nm > 0) {
+        const Coord floor_nm =
+            board.defaults.min_hole_to_hole_nm - board.defaults.max_error_nm;
+        if (floor_nm > 0) {
+            for (std::size_t i = 0; i < board.vias.size(); ++i) {
+                const Via& a = board.vias[i];
+                if (a.net != net || a.hole_d_nm <= 0) continue;
+                const bool a_micro = a.kind == ViaKind::kMicro;
+                for (std::size_t j = 0; j < board.vias.size(); ++j) {
+                    if (i == j) continue;
+                    const Via& b = board.vias[j];
+                    if (b.hole_d_nm <= 0) continue;
+                    if (a_micro && b.kind == ViaKind::kMicro) continue;
+                    const Coord dx = b.pos.x - a.pos.x;
+                    const Coord dy = b.pos.y - a.pos.y;
+                    const Coord centre2 = dx * dx + dy * dy;
+                    const Coord reach = floor_nm + (a.hole_d_nm + b.hole_d_nm) / 2;
+                    if (centre2 > reach * reach) continue;
+                    const Coord centre = static_cast<Coord>(
+                        std::sqrt(static_cast<long double>(centre2)));
+                    const Coord gap = centre - (a.hole_d_nm + b.hole_d_nm) / 2;
+                    if (gap < floor_nm) return true;
+                }
+            }
+            for (const auto& a : board.vias) {
+                if (a.net != net || a.hole_d_nm <= 0) continue;
+                for (const auto& t : board.terminals) {
+                    if (t.hole_d_nm <= 0) continue;
+                    // A pad hole is never a microvia, so the exemption cannot
+                    // apply when either side is a through-hole land.
+                    const Coord dx = t.pos.x - a.pos.x;
+                    const Coord dy = t.pos.y - a.pos.y;
+                    const Coord centre2 = dx * dx + dy * dy;
+                    const Coord reach = floor_nm + (t.hole_d_nm + a.hole_d_nm) / 2;
+                    if (centre2 > reach * reach) continue;
+                    const Coord centre = static_cast<Coord>(
+                        std::sqrt(static_cast<long double>(centre2)));
+                    const Coord gap = centre - (t.hole_d_nm + a.hole_d_nm) / 2;
+                    if (gap < floor_nm) return true;
+                }
+            }
+        }
+    }
     return false;
 }
 
