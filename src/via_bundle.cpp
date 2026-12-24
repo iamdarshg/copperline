@@ -118,6 +118,57 @@ bool via_pos_legal(const Board& board, NetId net, Point pos, LayerSpan span,
                 return false;
         }
     }
+    // ---- min_hole_to_hole: drill spacing is NOT copper spacing ----
+    // `via_pos_legal` tested clearance to foreign copper but never the gap
+    // between DRILLED HOLES, while `router verify` charges it. The importer has
+    // carried `min_hole_to_hole_nm` all along and warned in as many words that
+    // it "is checked by `router verify` but is not consulted while routing" --
+    // so the router was free to drop a via on top of a pad's hole and only the
+    // final verify objected. Measured on devboard: 3 `min_hole_to_hole` rows
+    // ("pad J16.4 and via holes -0.3885mm apart, below board floor 0.1500mm"),
+    // identical before and after an unrelated connectivity fix -- i.e. a router
+    // placement defect, not inherited geometry.
+    //
+    // Mirrors the verifier's arithmetic exactly (verifier.cpp): the gap is
+    // `centre - (a.d + b.d) / 2` between hole EDGES, compared against the floor
+    // reduced by max_error, because KiCad reports "min 0.2495" for a 0.25 floor
+    // and charging the raw floor would invent violations from nm rounding.
+    // Microvia-to-microvia is exempt at any distance; a microvia against a
+    // through-hole is NOT (both sides must be micro).
+    if (board.defaults.min_hole_to_hole_nm > 0 && style.hole_nm > 0) {
+        const Coord floor_nm =
+            board.defaults.min_hole_to_hole_nm - board.defaults.max_error_nm;
+        if (floor_nm > 0) {
+            for (const auto& v : board.vias) {
+                if (v.hole_d_nm <= 0) continue;
+                // `ViaStyle` describes a through-via style, so the barrel being
+                // placed here is never a microvia; the verifier's micro/micro
+                // exemption therefore cannot apply, and an INHERITED microvia
+                // still has a real hole this barrel must keep clear of.
+                const Coord dx = v.pos.x - pos.x;
+                const Coord dy = v.pos.y - pos.y;
+                const Coord centre2 = dx * dx + dy * dy;
+                const Coord reach = floor_nm + (v.hole_d_nm + style.hole_nm) / 2;
+                if (centre2 > reach * reach) continue;
+                const Coord centre = static_cast<Coord>(
+                    std::sqrt(static_cast<long double>(centre2)));
+                const Coord gap = centre - (v.hole_d_nm + style.hole_nm) / 2;
+                if (gap < floor_nm) return false;
+            }
+            for (const auto& t : board.terminals) {
+                if (t.hole_d_nm <= 0) continue;
+                const Coord dx = t.pos.x - pos.x;
+                const Coord dy = t.pos.y - pos.y;
+                const Coord centre2 = dx * dx + dy * dy;
+                const Coord reach = floor_nm + (t.hole_d_nm + style.hole_nm) / 2;
+                if (centre2 > reach * reach) continue;
+                const Coord centre = static_cast<Coord>(
+                    std::sqrt(static_cast<long double>(centre2)));
+                const Coord gap = centre - (t.hole_d_nm + style.hole_nm) / 2;
+                if (gap < floor_nm) return false;
+            }
+        }
+    }
     return true;
 }
 
