@@ -222,10 +222,26 @@ bool copper_touch_generic(const E& a, const E& b, IsPlaneFn is_plane,
         const Coord wb = width_of(b);
         if (wa >= 0 && wb >= 0) {
             // Edge distance: copper touches when the centrelines are closer
-            // than the sum of the half-widths.
+            // than the sum of the half-widths. `reach` IS that sum, so the
+            // test is d <= reach (squared to avoid the sqrt), NOT d <= reach/2.
+            //
+            // This used to read `4 * d2 < reach * reach`, which is d < reach/2
+            // -- exactly half the true reach. It made copper that visibly
+            // overlap count as separate, and disagreed with the reporting layer
+            // by a factor of two: `elem_gap_mm` (verifier.cpp) reports
+            // gap = d - (wa+wb)/2, so it calls a pair joined whenever d <= reach.
+            // Probe, two 0.20mm traces, centreline separation:
+            //   0.05 TOUCH/gap -0.150 | 0.09 TOUCH/-0.110
+            //   0.11 separate/-0.090  | 0.15 separate/-0.050  <-- DISAGREED
+            // At 0.11mm the two 0.20mm tracks overlap by 0.09mm of copper while
+            // the verifier reported two islands -- the exact phantom "two-island
+            // join" shape of issue #59, fabricated by this line.
+            //
+            // `<=` rather than `<` so a pair touching edge-to-edge (d == reach)
+            // unites, matching elem_gap_mm's clamp of 0 at that same distance.
             const Coord reach = (wa + wb) / 2;
             if (seg_intersects_seg(seg_of(a), seg_of(b))) return true;
-            return (__int128)4 * seg_seg_dist2(seg_of(a), seg_of(b)) <
+            return (__int128)seg_seg_dist2(seg_of(a), seg_of(b)) <=
                    (__int128)reach * reach;
         }
         return seg_intersects_seg(seg_of(a), seg_of(b));
