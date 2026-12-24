@@ -1098,6 +1098,25 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
     };
     auto build_graph_with = [&](const std::vector<Point>* clip, Coord half,
                                 const SparseGraphBudget& b) {
+        // Expired-budget bail: do NOT build a graph there is no time to search.
+        //
+        // The global deadline is honoured by escape's loops and by A* itself,
+        // but graph construction used to be unconditional: a task that started
+        // with 0.1 s left still paid its full build (~1 s at board scale, and
+        // gb_calls 46 on microarch cost gb_via_ms 26395 + gb_edges_ms 20900).
+        // That is how a `--timeout 8` run took 130-147 s walls -- every task in
+        // the queue paid a build it could never use, so the overshoot compounded
+        // per task instead of being bounded once.
+        //
+        // Returning a default-constructed graph is already the established
+        // "nothing to search" representation on this path (the widening ladder
+        // and last-resort rebuilds both start from one), so A* reports no route
+        // and the task is attributed honestly as a budget failure rather than
+        // being silently dropped.
+        if (astar_cfg.deadline != std::chrono::steady_clock::time_point::max() &&
+            std::chrono::steady_clock::now() >= astar_cfg.deadline) {
+            return SparseRoutingGraph{};
+        }
         auto t0 = now_tp();
         SparseRoutingGraph g =
             pair ? SparseRoutingGraph::build_multi(filt, resolver, task.net, src_pt,
