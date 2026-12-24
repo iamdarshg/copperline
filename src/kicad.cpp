@@ -143,10 +143,13 @@ class KicadImport {
         parse_tracks_vias(pcb);
         parse_drawings_outline(pcb);
         parse_zones(pcb);
+        if (non_manhattan_segments_ > 0) {
+            warn("imported " + std::to_string(non_manhattan_segments_) +
+                 " non-Manhattan segment(s) as-is (arbitrary-angle copper)");
+        }
         finalize_bounds();
         return std::move(result_);
     }
-
   private:
     std::string path_;
     ImportResult result_;
@@ -185,7 +188,12 @@ class KicadImport {
     int zone_seq_ = 0;  // unique island id per imported copper zone
     bool warned_zone_ = false;
     bool warned_tht_ = false;
-
+    // Counted, not warned per instance: a real board can carry tens of
+    // thousands of arbitrary-angle segments, and one warning each turned
+    // into 11k lines of stderr costing ~28 s of wall clock in the CLI
+    // (measured on devboard: 30.2 s to a file vs 2.4 s to NUL). The fact
+    // is still reported, once, with an exact count.
+    std::size_t non_manhattan_segments_ = 0;
     void warn(const std::string& w) { result_.warnings.push_back(w); }
 
     void parse_layers(const SexprNode* pcb) {
@@ -665,9 +673,7 @@ class KicadImport {
             t.layer = lid;
             t.a = {mm_to_nm(num(sa[0], "segment start")), mm_to_nm(num(sa[1], "segment start"))};
             t.b = {mm_to_nm(num(ea[0], "segment end")), mm_to_nm(num(ea[1], "segment end"))};
-            if (!t.segment().axis_aligned()) {
-                warn("non-Manhattan segment imported as-is (arbitrary-angle copper)");
-            }
+            if (!t.segment().axis_aligned()) ++non_manhattan_segments_;
             t.width_nm = mm_to_nm(num(tail_atoms(width).at(0), "segment width"));
             b.traces.push_back(t);
         }
