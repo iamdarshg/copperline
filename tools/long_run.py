@@ -13,7 +13,7 @@ import subprocess
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ROUTER = os.path.join(ROOT, "build", "router.exe")
+ROUTER = os.path.join(ROOT, "build", "router.exe" if os.name == "nt" else "router")
 
 # Peak-RSS model from src/parallel.h (measured, least squares over
 # --memory-budget-mb sweeps): peak ~= 130 MB fixed + 88 MB per concurrent
