@@ -247,6 +247,31 @@ std::string board_to_kicad_pcb(const Board& board, const KicadWriteOptions& opts
         for (const Terminal* t : terms) {
             bool joined = false;
             for (auto& m : merged) {
+                // A HOLELESS pad cannot be one physical item split across layers.
+                //
+                // The merge below exists to recombine the fan copies our importer
+                // creates for a through-hole land (one Terminal per copper layer,
+                // same hole, same barrel). A pad with NO hole is not a barrel: the
+                // F.Cu and B.Cu records are two separate physical pads that merely
+                // share a pin number -- which is exactly how this board draws the
+                // GND shell halves of J50 (each side declared as its own
+                // `(layers "F.Cu" ...)` / `(layers "B.Cu" ...)` record).
+                //
+                // Fusing them produced a single `smd` pad carrying
+                // `(layers "F.Cu" "B.Cu")`, and KiCad rejects that combination:
+                // 27 `padstack` rows on code-sdr reading "Padstack is
+                // questionable (SMD pad has copper on both sides of the board)",
+                // e.g. "Pad 2 [GND] of J50". An SMD aperture is by definition
+                // single-sided; only a plated barrel may reach both sides.
+                //
+                // Keeping holeless copies apart restores the authored geometry
+                // without touching through-hole merging, which is what the fan
+                // recombine was written for.
+                if (m.hole == 0 && t->hole_d_nm == 0) {
+                    const bool a_front = m.layers.front() == board.layers.front().id;
+                    const bool b_front = t->layer == board.layers.front().id;
+                    if (a_front != b_front) continue;  // opposite sides: not one pad
+                }
                 if (m.pin == pin_key(t) && m.pos == t->pos && m.w == t->pad_w_nm &&
                     m.h == t->pad_h_nm && m.shape == t->shape &&
                     m.rot == t->rotation_deg && m.corner_r == t->corner_r_nm &&
