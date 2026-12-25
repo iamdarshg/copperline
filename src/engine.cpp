@@ -1,9 +1,11 @@
 #include "router/engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <new>
 #include <set>
 #include <string>
 #include <thread>
@@ -1636,8 +1638,17 @@ RouteReport RouterEngine::run() {
             worker_fn(0);
         } else {
             std::vector<std::thread> pool;
-            for (int w = 0; w < workers; ++w) pool.emplace_back(worker_fn, w);
+            std::atomic<bool> worker_oom{false};
+            for (int w = 0; w < workers; ++w)
+                pool.emplace_back([&worker_fn, w, &worker_oom]() {
+                    try {
+                        worker_fn(w);
+                    } catch (const std::bad_alloc&) {
+                        worker_oom.store(true);
+                    }
+                });
             for (auto& th : pool) th.join();
+            if (worker_oom.load()) throw std::bad_alloc();
         }
         const auto t_workers_end = stage_now();
         ms_workers += stage_ms(epoch_t0, t_workers_end);
@@ -2086,9 +2097,17 @@ RouteReport RouterEngine::run() {
                     }
                 };
                 std::vector<std::thread> attr_pool;
+                std::atomic<bool> attr_oom{false};
                 for (int w = 0; w < attr_workers; ++w)
-                    attr_pool.emplace_back(attr_fn, w);
+                    attr_pool.emplace_back([&attr_fn, w, &attr_oom]() {
+                        try {
+                            attr_fn(w);
+                        } catch (const std::bad_alloc&) {
+                            attr_oom.store(true);
+                        }
+                    });
                 for (auto& th : attr_pool) th.join();
+                if (attr_oom.load()) throw std::bad_alloc();
                 // Serial assembly: verbatim mirror of build_dependency_graph
                 // over the precomputed per-task hits (collapse to one edge
                 // per blocker net, deterministic; same final sort).
@@ -2221,8 +2240,17 @@ RouteReport RouterEngine::run() {
                 branch_fn(0);
             } else {
                 std::vector<std::thread> pool;
-                for (int w = 0; w < workers; ++w) pool.emplace_back(branch_fn, w);
+                std::atomic<bool> worker_oom{false};
+                for (int w = 0; w < workers; ++w)
+                    pool.emplace_back([&branch_fn, w, &worker_oom]() {
+                        try {
+                            branch_fn(w);
+                        } catch (const std::bad_alloc&) {
+                            worker_oom.store(true);
+                        }
+                    });
                 for (auto& th : pool) th.join();
+                if (worker_oom.load()) throw std::bad_alloc();
             }
             // Recovery candidates are worker searches too. Preserve the best
             // failed-task frontier from the speculative branches so an
