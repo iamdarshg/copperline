@@ -1118,13 +1118,17 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
             return SparseRoutingGraph{};
         }
         auto t0 = now_tp();
+        // Issue #34: hand the build its own wall-clock ceiling so the expensive
+        // via-edge pass cannot run past --timeout inside one task.
+        SparseGraphBudget b_limited = b;
+        b_limited.deadline = astar_cfg.deadline;
         SparseRoutingGraph g =
             pair ? SparseRoutingGraph::build_multi(filt, resolver, task.net, src_pt,
                                                    src_layer, dsts, width, ctx, clip,
-                                                   half, b, pair_exempt)
+                                                   half, b_limited, pair_exempt)
                  : SparseRoutingGraph::build_multi(snapshot, resolver, task.net, src_pt,
                                                    ta->layer, dsts, width, ctx, clip,
-                                                   half, b);
+                                                   half, b_limited);
         if (timing != nullptr) add_phase(timing->build_ns, t0);
         auto t1 = now_tp();
         apply_soft(g);

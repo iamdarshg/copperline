@@ -1549,8 +1549,18 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
         return via_memo.emplace(key, std::move(bundle)).first->second;
     };
     if (!committed.layers.empty()) {
+        const bool have_deadline =
+            budget.deadline != std::chrono::steady_clock::time_point::max();
         for (const auto& per_layer : node_of) {
             if (per_layer.empty()) continue;
+            // Issue #34: this pass is O(bases x layer-pairs) and each pair runs a
+            // full bundle plan that scans board copper, so on a dense board it can
+            // run for many seconds and overrun --timeout outright (measured:
+            // gb_via_ms 18470 on a 10 s microarch budget). Check between bases --
+            // the cheap granularity -- and stop adding via edges once the ceiling
+            // passes. The graph stays legal, only less layer-connected, and the
+            // caller reports the task as a budget outcome rather than hanging.
+            if (have_deadline && std::chrono::steady_clock::now() >= budget.deadline) break;
             std::vector<std::pair<LayerId, int>> copies(per_layer.begin(), per_layer.end());
             for (std::size_t i = 0; i < copies.size(); ++i) {
                 for (std::size_t j = 0; j < copies.size(); ++j) {

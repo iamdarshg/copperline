@@ -10,6 +10,7 @@
 // edges are never built, so A* cannot choose them no matter the costs.
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -126,6 +127,15 @@ constexpr int graph_percolation_k(std::size_t max_bases) {
 struct SparseGraphBudget {
     std::size_t max_bases = 384;
     int k_nearest = 16;
+    // Wall-clock ceiling for ONE graph build. Issue #34: the via-edge pass is
+    // O(bases x layer-pairs) and each pair runs a full ViaBundlePlanner::plan
+    // (which scans board copper per barrel), so a single build could consume
+    // tens of seconds on a dense board and blow straight through --timeout.
+    // Measured on microarch (10 s budget, 4 threads): gb_via_ms 18470 of a
+    // 29.3 s overrun. A build that checks this stops adding via edges once the
+    // ceiling passes; the partial graph is still legal, just less connected.
+    std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::time_point::max();
     // Octilinear output: refuse the direct arbitrary-angle line-of-sight edge
     // (Issue #2/#3) so a diagonal pair is served only by the two L-elbow
     // orders, whose legs are axis-aligned. A* then yields 0/45/90 copper by
