@@ -1517,6 +1517,19 @@ RouteReport RouterEngine::run() {
         threads_used_max = std::max(threads_used_max, workers);
         auto worker_fn = [&](int w) {
             for (std::size_t k = w; k < batch_n; k += workers) {
+                // Issue #34: the batch is dispatched as one unit, so without a
+                // check here a batch that starts at t=deadline-1 still processes
+                // every remaining task in full and lands the whole batch after
+                // the clock expires -- that is the residual overrun measured
+                // after the portfolio was gated (microarch, --timeout 10
+                // --threads 4: 12.9 s, spread evenly across --no-hierarchy
+                // 10.9 / --route-k 1 12.5 / --no-impact 13.7, i.e. no single
+                // feature dominates any more). Stop taking tasks once the run
+                // clock expires; the untouched entries keep their default
+                // not-found candidate and are reported as budget outcomes.
+                if (deadline != std::chrono::steady_clock::time_point::max() &&
+                    std::chrono::steady_clock::now() >= deadline)
+                    break;
                 int ti = batch_idx[k];
                 // Issue #8 + #9: dense phases spend the maturity route-K on
                 // a deterministic diverse portfolio. Issue #9 scores every
