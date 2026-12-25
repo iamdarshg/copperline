@@ -1427,7 +1427,13 @@ CandidateRoute route_candidate_task(const Board& snapshot, const RuleResolver& r
         }
     }
     if (!res.found) {
-        cand.fail_reason = res.fail_reason == "budget_exhausted" ? "budget_exhausted" : "unreachable";
+        // A graph the deadline prevented us from building was never searched, so it
+        // is a budget outcome, not a blocked maze. Reporting it as "unreachable"
+        // told agents the copper was walled off when the task was never attempted.
+        const bool not_searched = res.closest_goal_dist_nm < 0 || res.fail_reason == "graph_skipped";
+        cand.fail_reason = (res.fail_reason == "budget_exhausted" || not_searched)
+                               ? "budget_exhausted"
+                               : "unreachable";
         // Explicit bundle infeasibility (issue #5): a layer-changing task on
         // a graph with zero via edges can never transition. Distinguish a
         // blocked parallel bundle from a plain maze failure so agents get a

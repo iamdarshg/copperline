@@ -36,7 +36,14 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
     int dst = graph.dst_node();
     if (src < 0 || src >= n) {
         out.closest_goal_dist_nm = -1;  // never searched
-        out.fail_reason = "unreachable";
+        // The graph carries no usable source node. That is not a maze
+        // failure: `parallel.cpp` returns a DEFAULT-CONSTRUCTED graph when
+        // the deadline has already passed, so nothing was built to search.
+        // Reporting "unreachable" there told agents the copper was blocked
+        // when in fact the task was never attempted, which also made the
+        // report show `expansions=0` with a zero frontier gap -- the
+        // signature Issue #34 first chased. Name it for what it is.
+        out.fail_reason = "graph_skipped";
         return out;
     }
     // Issue #34: dst_node_ is dst_nodes_.front(), so a single bad entry there
@@ -51,8 +58,9 @@ AStarResult astar_route_masked(const SparseRoutingGraph& graph,
         // Distinguish "never searched" (no usable goal node) from "searched
         // and the frontier fell short". -1 nm means the former; the old
         // default of 0 made a missing dst look like a zero-distance miss.
+        // Same "nothing was built to search" case as the src gate above.
         out.closest_goal_dist_nm = -1;
-        out.fail_reason = "unreachable";
+        out.fail_reason = "graph_skipped";
         return out;
     }
     dst = valid_dsts.front();

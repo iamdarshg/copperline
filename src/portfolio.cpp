@@ -710,7 +710,7 @@ PortfolioResult build_portfolio(const Board& snapshot, const RuleResolver& resol
     }
     if (!base_res.found) {
         out.fail_reason =
-            base_res.fail_reason == "budget_exhausted" ? "budget_exhausted" : "unreachable";
+            (base_res.fail_reason == "budget_exhausted" || base_res.closest_goal_dist_nm < 0) ? "budget_exhausted" : "unreachable";
         return out;
     }
 
@@ -1002,7 +1002,8 @@ PortfolioResult build_portfolio(const Board& snapshot, const RuleResolver& resol
         // Preserve the base fail category when the base itself was the only
         // attempt (e.g. budget exhaustion on the shared graph).
         if (attempts.size() == 1 && !base_res.found)
-            out.fail_reason = base_res.fail_reason == "budget_exhausted"
+            out.fail_reason = (base_res.fail_reason == "budget_exhausted" ||
+                               base_res.closest_goal_dist_nm < 0)
                                   ? "budget_exhausted"
                                   : "unreachable";
         return out;
