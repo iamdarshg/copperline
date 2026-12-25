@@ -1559,7 +1559,23 @@ RouteReport RouterEngine::run() {
         // arbitrary-angle line-of-sight edge, so every consumer of this
         // budget (epoch A*, last-resort rebuild, portfolio) stays grid-only.
         epoch_graph_budget.octilinear = options_.strategy_orthogonal;
-                if (active_budget.route_k > 1 && !tasks[ti].is_pair_corridor) {
+        // Issue #34: every graph this budget drives (epoch A*, last-resort
+        // rebuild, portfolio members) stops growing once the run clock expires.
+        epoch_graph_budget.deadline = deadline;
+                // Issue #34: the route-K portfolio is the single largest cost in
+                // the worker stage and had no clock check at all -- K full
+                // build+search attempts per task, every one of them started
+                // regardless of how much budget was left. Measured on microarch
+                // (--timeout 10 --threads 1): --route-k 1 finished with a 16.8 s
+                // overrun where the default K took 52.9 s, i.e. the portfolio
+                // accounted for 36 s of a 52.9 s overshoot. Once the deadline has
+                // passed there is no time to compare K alternatives, so take the
+                // single-candidate path: it bails immediately via the checks in
+                // route_candidate_task and the task is reported as a budget
+                // outcome rather than the run silently blowing its budget.
+                if (active_budget.route_k > 1 && !tasks[ti].is_pair_corridor &&
+                    !(deadline != std::chrono::steady_clock::time_point::max() &&
+                      std::chrono::steady_clock::now() >= deadline)) {
                     PortfolioOptions po;
                     po.requested_k = active_budget.route_k;
                     po.max_k = options_.maturity.caps.max_route_k;
