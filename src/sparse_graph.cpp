@@ -1160,7 +1160,15 @@ SparseRoutingGraph SparseRoutingGraph::build_multi(
     // old estimate; `grow()` doubles and re-inserts in `outs` order (so the
     // result is unchanged), and capacity beyond actual use is never touched.
     aligned_outcome.init(std::min<std::size_t>(g.nodes_.size() * 4 + 64, 8192));
+    const bool edges_have_deadline =
+        budget.deadline != std::chrono::steady_clock::time_point::max();
     for (const auto& [layer, ids] : layer_nodes) {
+        // Issue #34: the aligned+kNN pass is the other half of the build cost
+        // (gb_edges_ms measured 12951 ms on a 10 s microarch budget). Bound it
+        // per layer so a build that runs out of clock stops growing the graph
+        // instead of completing every layer. Missing edges only make the graph
+        // less connected, which the caller already reports as a budget outcome.
+        if (edges_have_deadline && std::chrono::steady_clock::now() >= budget.deadline) break;
         // Aligned pairs (shared x or y) preserve corridors at any distance.
         std::map<Coord, std::vector<int>> by_x, by_y;
         for (int i : ids) {
